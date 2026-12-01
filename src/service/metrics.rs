@@ -109,7 +109,12 @@ pub(super) fn record_notify_delivery_by_scope(
     let (scope_kind, scope_id) = if notification.scope_route_token().is_some() {
         ("scope", None)
     } else {
-        ("realm", notification.realm_id().filter(|id| record_realm_and_check_guard(id)))
+        (
+            "realm",
+            notification
+                .realm_id()
+                .filter(|id| record_realm_and_check_guard(id)),
+        )
     };
 
     let mut per_provider: std::collections::HashMap<String, usize> =
@@ -241,9 +246,7 @@ mod cardinality_guard_tests {
         reset_cardinality_guard_for_tests();
         // Fill the set up to the threshold.
         for i in 0..REALM_LABEL_LIMIT {
-            assert!(record_realm_and_check_guard(&format!(
-                "realm-fixture-{i}"
-            )));
+            assert!(record_realm_and_check_guard(&format!("realm-fixture-{i}")));
         }
         assert!(!REALM_SCOPE_DOWNGRADED.load(Ordering::Relaxed));
         // The (threshold+1)th NEW id trips the guard.

@@ -140,10 +140,7 @@ pub(super) async fn finish_dispatch(
     }
     cache_success_response(state, dedup_key, request_fingerprint, &response).await;
     record_delivery_receipt_outcomes(&delivery_receipts, response.accepted(), rejected.len());
-    record_notify_delivery_by_scope(
-        notification,
-        &delivery_receipts,
-    );
+    record_notify_delivery_by_scope(notification, &delivery_receipts);
     finish_standard_notify_json(res, StatusCode::OK, &response, started);
 }
 
