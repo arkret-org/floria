@@ -303,16 +303,7 @@ async fn describe_separates_claim_levels() {
     );
     assert!(body.get("claimed_profiles").is_none());
 
-    for surface in body["interop_surfaces"]
-        .as_array()
-        .expect("interop_surfaces present")
-    {
-        let kind = surface["kind"].as_str().expect("interop surface kind");
-        assert!(matches!(
-            kind,
-            "matrix_passthrough" | "mimi_passthrough" | "delegated_resolver" | "external_interop"
-        ));
-    }
+    assert_eq!(body["interop_surfaces"], json!([]));
 
     assert!(body["development_mode"].is_boolean());
 }
