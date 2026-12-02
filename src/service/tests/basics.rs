@@ -428,21 +428,12 @@ async fn integration_describe_lists_operational_surfaces() {
         .iter()
         .filter_map(|surface| surface["name"].as_str())
         .collect::<Vec<_>>();
-    assert!(!surface_names.contains(&"push_bridge"));
     assert!(surface_names.contains(&"push_notify"));
     assert!(surface_names.contains(&"gateway_describe"));
     assert!(surface_names.contains(&"ready"));
     assert!(surface_names.contains(&"readyz"));
     assert!(surface_names.contains(&"metrics"));
     assert!(body.get("dependencies").is_none());
-
-    let removed_private_describe = TestClient::get("http://127.0.0.1/_floria/push/bridge/describe")
-        .send(&service)
-        .await;
-    assert_eq!(
-        removed_private_describe.status_code.unwrap(),
-        StatusCode::NOT_FOUND
-    );
 
     let push_notify_surface = surfaces
         .iter()

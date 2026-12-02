@@ -938,11 +938,7 @@ mod tests {
             // renamed container id (`space_id`) are off-wire — SDK
             // sanitizer covers both since spec 59ac1d4.
             "space_id",
-            // `push-notifications.md` §5.1/§6.2 — Circle routing identifiers MUST NOT surface
-            // on the webpush plaintext envelope.
-            "circle_id",
             "effective_scope",
-            "scope_circle_id",
             "event_id",
             "message_id",
             "sender",

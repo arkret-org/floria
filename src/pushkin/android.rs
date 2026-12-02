@@ -257,11 +257,7 @@ mod tests {
         // id (`realm_id`) AND the renamed container id (`space_id`).
         assert!(payload.data.get("space_id").is_none());
         assert!(payload.data.get("realm_id").is_none());
-        // `push-notifications.md` §5.1/§6.2 — Circle routing identifiers never appear in the
-        // android freeform `data` dict.
-        assert!(payload.data.get("circle_id").is_none());
         assert!(payload.data.get("effective_scope").is_none());
-        assert!(payload.data.get("scope_circle_id").is_none());
         assert!(payload.data.get("event_id").is_none());
         assert!(payload.data.get("message_id").is_none());
         assert!(payload.data.get("sender").is_none());

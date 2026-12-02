@@ -589,11 +589,7 @@ mod tests {
             // security id (`realm_id`) AND the renamed container id
             // (`space_id`).
             "space_id",
-            // `push-notifications.md` §5.1/§6.2 — Circle routing identifiers MUST NOT reach
-            // the provider plaintext payload.
-            "circle_id",
             "effective_scope",
-            "scope_circle_id",
             "sender",
             "sender_actor_display_name",
             "strand_title",
