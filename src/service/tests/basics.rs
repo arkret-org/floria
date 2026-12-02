@@ -139,10 +139,18 @@ async fn gateway_publishes_exact_authenticated_service_resolution() {
         .await;
 
     assert_eq!(response.status_code, Some(StatusCode::OK));
-    let published = response
-        .take_json::<arkret_models_identity::AuthenticatedServiceResolution>()
-        .await
-        .unwrap();
+    assert_eq!(response.headers()["content-type"], "application/json");
+    assert_eq!(
+        response.headers()["cache-control"],
+        "no-store, no-transform"
+    );
+    let body = response.take_bytes(None).await.unwrap();
+    assert_eq!(
+        body.as_ref(),
+        arkret_canonical::canonical_json_bytes(&resolution).unwrap()
+    );
+    let published: arkret_models_identity::AuthenticatedServiceResolution =
+        arkret_canonical::from_canonical_json_slice(&body).unwrap();
     assert_eq!(published, resolution);
     published
         .validate_shape(&published.service_id, chrono::Utc::now())

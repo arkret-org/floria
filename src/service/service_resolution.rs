@@ -36,6 +36,18 @@ pub(super) async fn publish(req: &mut Request, depot: &mut Depot, res: &mut Resp
         return;
     }
 
+    let Ok(body) = arkret_canonical::canonical_json_bytes(evidence) else {
+        res.status_code(StatusCode::INTERNAL_SERVER_ERROR);
+        return;
+    };
     res.status_code(StatusCode::OK);
-    res.render(Json(evidence));
+    res.headers_mut().insert(
+        salvo::http::header::CONTENT_TYPE,
+        salvo::http::HeaderValue::from_static("application/json"),
+    );
+    res.headers_mut().insert(
+        salvo::http::header::CACHE_CONTROL,
+        salvo::http::HeaderValue::from_static("no-store, no-transform"),
+    );
+    res.body(body);
 }
