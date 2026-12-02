@@ -106,9 +106,18 @@ pub(super) fn verify_message_signature(
             )
         })
         .collect();
+    let registration = arkret_wire::ServiceOperationId::EdgePushCommandApplyRegistrationV1
+        .matches_http_request(req.method().as_str(), req.uri().path());
+    // Registration replay uses the signed body. Notify always requires an
+    // Idempotency-Key, and a supplied key on registration must also be signed.
+    let conditionals: &[&str] = if registration && !req.headers().contains_key("idempotency-key") {
+        &["content-digest"]
+    } else {
+        &["content-digest", "idempotency-key"]
+    };
     let policy = SignatureVerificationPolicy::for_scenario(
         HttpSignatureScenario::ServiceToServiceV1,
-        &["content-digest", "idempotency-key"],
+        conditionals,
     )
     .map_err(|error| map_http_message_error(HttpMessageVerificationError::Policy(error)))?;
     sdk_sig::verify_signed_canonical_json_message(

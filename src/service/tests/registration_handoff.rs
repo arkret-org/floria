@@ -32,7 +32,7 @@ fn sign_handoff_request(
     seed: [u8; 32],
     target_uri: &str,
     body: &[u8],
-    idempotency_key: &str,
+    idempotency_key: Option<&str>,
 ) -> (String, String, String) {
     let signing_key = SigningKey::from_bytes(&seed);
     let digest = format!(
@@ -43,13 +43,16 @@ fn sign_handoff_request(
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let components = "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\" \"idempotency-key\")";
+    let key_component = idempotency_key.map_or("", |_| r#" "idempotency-key""#);
+    let components = format!(
+        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\"{key_component})"
+    );
     let parameters = format!(
         "{components};created={now};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now + 300
     );
     let signature_input = format!("sig1={parameters}");
-    let signing_string = [
+    let mut fields = vec![
         "\"@method\": POST".to_owned(),
         format!("\"@target-uri\": {target_uri}"),
         "\"@authority\": 127.0.0.1".to_owned(),
@@ -57,10 +60,12 @@ fn sign_handoff_request(
         "\"source-service-id\": ak:did_core:web:sync.example.com".to_owned(),
         "\"destination-service-id\": ak:did_core:web:push.example.com".to_owned(),
         "\"arkret-operation\": ak.edge.push.command.apply_registration.v1".to_owned(),
-        format!("\"idempotency-key\": {idempotency_key}"),
-        format!("\"@signature-params\": {parameters}"),
-    ]
-    .join("\n");
+    ];
+    if let Some(key) = idempotency_key {
+        fields.push(format!("\"idempotency-key\": {key}"));
+    }
+    fields.push(format!("\"@signature-params\": {parameters}"));
+    let signing_string = fields.join("\n");
     let signature = signing_key.sign(signing_string.as_bytes());
     (
         digest,
@@ -134,34 +139,21 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         ))
         .unwrap()
     );
-    let body_bytes = serde_json::to_vec(&request_body).unwrap();
-    let target_uri = "http://127.0.0.1/_arkret/edge/push/registrations:apply";
-    let (content_digest, signature_input, signature) =
-        sign_handoff_request([1_u8; 32], target_uri, &body_bytes, "handoff-fixture");
-    let mut response = TestClient::post(target_uri)
-        .add_header("Idempotency-Key", "handoff-fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_APPLY_REGISTRATION_V1,
-            true,
-        )
-        .add_header("host", "127.0.0.1", true)
-        .add_header("content-digest", content_digest, true)
-        .add_header("signature-input", signature_input, true)
-        .add_header("signature", signature, true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
-        .json(&request_body)
+    let mut changed = request_body.clone();
+    changed["registration_id"] = json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
+    let mut rejected = signed_handoff(&request_body, None)
+        .json(&changed)
         .send(&service)
         .await;
+    assert_eq!(rejected.status_code.unwrap(), StatusCode::UNAUTHORIZED);
+    assert!(
+        rejected
+            .take_string()
+            .await
+            .unwrap()
+            .contains("signature_invalid")
+    );
+    let mut response = signed_handoff(&request_body, None).send(&service).await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let outcome = response.take_json::<Value>().await.unwrap();
     assert_eq!(
@@ -193,7 +185,9 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     let revoked_json = serde_json::to_value(&revoked).unwrap();
     assert!(revoked_json.get("account_id").is_none());
     assert!(revoked_json.get("actor_id").is_none());
-    let mut response = submit_signed_handoff(&service, &revoked_json, "handoff-revoke").await;
+    let mut response = signed_handoff(&revoked_json, Some("handoff-revoke"))
+        .send(&service)
+        .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let revoked_outcome: arkret_models_integration::PushRegistrationHandoffResponseBody =
         response.take_json().await.unwrap();
@@ -232,7 +226,9 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     // Refresh the transport signature using real time while preserving the
     // exact opaque request and idempotency key of the lost-response retry.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let mut replay = submit_signed_handoff(&service, &revoked_json, "handoff-revoke").await;
+    let mut replay = signed_handoff(&revoked_json, Some("handoff-revoke"))
+        .send(&service)
+        .await;
     assert_eq!(replay.status_code.unwrap(), StatusCode::OK);
     assert_eq!(
         replay
@@ -241,7 +237,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .unwrap(),
         revoked_outcome
     );
-    let conflict = submit_signed_handoff(&service, &request_body, "handoff-fixture").await;
+    let conflict = signed_handoff(&request_body, None).send(&service).await;
     assert_eq!(conflict.status_code.unwrap(), StatusCode::CONFLICT);
     assert!(
         store
@@ -276,17 +272,16 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     );
 }
 
-async fn submit_signed_handoff(
-    service: &Service,
-    body: &Value,
-    idempotency_key: &str,
-) -> salvo::Response {
+fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::RequestBuilder {
     let target = "http://127.0.0.1/_arkret/edge/push/registrations:apply";
     let bytes = serde_json::to_vec(body).unwrap();
     let (digest, input, signature) =
         sign_handoff_request([1_u8; 32], target, &bytes, idempotency_key);
-    TestClient::post(target)
-        .add_header("Idempotency-Key", idempotency_key, true)
+    let mut request = TestClient::post(target);
+    if let Some(key) = idempotency_key {
+        request = request.add_header("Idempotency-Key", key, true);
+    }
+    request
         .add_header(
             "Arkret-Operation",
             arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_APPLY_REGISTRATION_V1,
@@ -307,8 +302,6 @@ async fn submit_signed_handoff(
             true,
         )
         .json(body)
-        .send(service)
-        .await
 }
 
 #[tokio::test]
