@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use arkret_rate_limit::{FixedWindowConfig, MemoryFixedWindowRateLimiter};
+use arkret_rate_limit::MemoryUniformWindowRateLimiter;
 use redis::Commands;
 
 use crate::auth::redact_url_credentials;
@@ -27,7 +27,7 @@ pub struct NotifyRateLimitRejection {
 }
 
 struct MemoryRateLimiter {
-    counters: MemoryFixedWindowRateLimiter<String>,
+    counters: MemoryUniformWindowRateLimiter<String>,
 }
 
 #[derive(Debug)]
@@ -65,15 +65,15 @@ impl std::fmt::Debug for NotifyRateLimiter {
 
 impl NotifyRateLimiter {
     pub fn new(config: NotifyRateLimitConfig) -> Self {
+        let window = Duration::from_secs(config.window_seconds.max(1));
         Self {
-            window: Duration::from_secs(config.window_seconds.max(1)),
+            window,
             config,
             backend: RateLimiterBackend::Memory(MemoryRateLimiter {
-                counters: MemoryFixedWindowRateLimiter::new(FixedWindowConfig::new(
-                    1,
-                    Duration::from_secs(60),
+                counters: MemoryUniformWindowRateLimiter::new(
+                    window,
                     MEMORY_RATE_LIMIT_MAX_ENTRIES,
-                )),
+                ),
             }),
         }
     }
@@ -132,7 +132,7 @@ impl NotifyRateLimiter {
         }
 
         match &self.backend {
-            RateLimiterBackend::Memory(backend) => backend.check_many(self.window, checks),
+            RateLimiterBackend::Memory(backend) => backend.check_many(checks),
             RateLimiterBackend::Redis(backend) => backend.check_many(self.window, checks),
         }
     }
@@ -150,7 +150,7 @@ impl NotifyRateLimiter {
             return Ok(());
         }
         match &self.backend {
-            RateLimiterBackend::Memory(backend) => backend.check_many(self.window, checks),
+            RateLimiterBackend::Memory(backend) => backend.check_many(checks),
             RateLimiterBackend::Redis(_) => {
                 let this = Arc::clone(self);
                 let checks = checks.to_vec();
@@ -163,17 +163,13 @@ impl NotifyRateLimiter {
 }
 
 impl MemoryRateLimiter {
-    fn check_many(
-        &self,
-        window: Duration,
-        checks: &[NotifyRateLimitCheck],
-    ) -> Result<(), NotifyRateLimitRejection> {
+    fn check_many(&self, checks: &[NotifyRateLimitCheck]) -> Result<(), NotifyRateLimitRejection> {
         self.counters
-            .check_many_with_config(checks.iter().map(|check| {
+            .check_many(checks.iter().map(|check| {
                 (
                     counter_key(check.scope, &check.subject),
                     check.units,
-                    FixedWindowConfig::new(check.limit, window, MEMORY_RATE_LIMIT_MAX_ENTRIES),
+                    check.limit,
                 )
             }))
             .map_err(|rejection| {
