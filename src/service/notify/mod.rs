@@ -43,7 +43,7 @@ use validation::{
 /// diagnostic replay. floria MUST NOT fan the request out a second
 /// time; it answers 200 with one accepted gateway outcome per input
 /// device and no provider retries. The wire constant comes from the SDK.
-const HISTORICAL_ONLY_REASON: &str = arkret_wire::ErrorCode::HISTORICAL_ONLY;
+const HISTORICAL_ONLY_REASON: &str = arkret_wire::ReasonCode::HISTORICAL_ONLY;
 
 const CIRCUIT_BREAKER_RETRY_AFTER: Duration = Duration::from_secs(30);
 
@@ -306,8 +306,8 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     };
     // Round 4 (spec a77b995) — short-circuit the push pipeline when
     // coland tells us this is a diagnostic replay
-    // (`reason_code=historical_only`). We answer 200 with an empty
-    // fanout body so coland's idempotency cache stays consistent but
+    // (`reason_code=historical_only`). We answer 200 with one duplicate
+    // outcome per input device so coland's idempotency cache stays consistent, but
     // no provider call is issued and no per-device dedup state is
     // touched. Any other `reason_code` value is rejected — floria
     // only honors the well-known no-op shape on the request side.

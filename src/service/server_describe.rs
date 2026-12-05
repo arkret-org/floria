@@ -173,7 +173,6 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
         return;
     };
     let mut supported_operation_bundles = vec![
-        arkret_wire::OperationBundleDescriptor::PUSH_GATEWAY_DESCRIBE_V1.to_owned(),
         arkret_wire::OperationBundleDescriptor::PUSH_GATEWAY_HTTP_NOTIFY_V1.to_owned(),
     ];
     if let Some(bundle) = registration_handoff_bundle_if_ready(
