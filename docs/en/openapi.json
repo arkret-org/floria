@@ -12,16 +12,16 @@
   ],
   "paths": {
     "/_arkret/describe": {
-      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1describe"
+      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1describe"
     },
     "/_arkret/edge/push/notify": {
-      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1notify"
+      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1notify"
     },
     "/_arkret/edge/push/registrations:apply": {
-      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1registrations:apply"
+      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1registrations:apply"
     },
     "/_arkret/open/services/{service_id}/resolution": {
-      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1open~1services~1%7Bservice_id%7D~1resolution"
+      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1open~1services~1%7Bservice_id%7D~1resolution"
     },
     "/_floria/integration/describe": {
       "get": {
@@ -45,16 +45,16 @@
   "components": {
     "securitySchemes": {
       "HttpMessageSignature": {
-        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/HttpMessageSignature"
+        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/HttpMessageSignature"
       },
       "SourceServiceId": {
-        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/SourceServiceId"
+        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/SourceServiceId"
       },
       "DestinationServiceId": {
-        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/DestinationServiceId"
+        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/DestinationServiceId"
       },
       "ContentDigest": {
-        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret-spec/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/ContentDigest"
+        "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/ContentDigest"
       }
     },
     "schemas": {

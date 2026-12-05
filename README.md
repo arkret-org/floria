@@ -31,7 +31,7 @@ Strand, Event, Message and actor identifiers before dispatch.
 
 ## Round R4 (protocol review closures)
 
-Spec round 4 (`arkret-spec` range `2a4d39b..a77b995`, 8 commits) adds
+Spec round 4 (`arkret` range `2a4d39b..a77b995`, 8 commits) adds
 three push-pipeline behaviours. See [`CHANGELOG.md`](CHANGELOG.md)
 `[Unreleased]` for the canonical wire-breaking list.
 
@@ -60,7 +60,7 @@ opaque registration and pairwise target ids; only a verified durable Gateway
 receipt completes that leg. Contact/DM, Agent participation,
 Sidecar, and operation-control admission stay upstream of the push gateway. See
 [`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]` and
-[`push-notifications.md`](../arkret-spec/spec/v1/zh/discovery/push-notifications.md)
+[`push-notifications.md`](../arkret/spec/v1/zh/discovery/push-notifications.md)
 for the normative source. Signal kinds (`ak.presence`, `ak.typing`,
 `ak.receipt.read`, `ak.call.signal`) are confirmed to bypass floria
 entirely; they ride the encrypted `SignalEnvelope` rail in the Sync
