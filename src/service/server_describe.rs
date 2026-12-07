@@ -206,6 +206,12 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
         calendar_tzdb_versions: Vec::new(),
         authentication_metadata,
         limits: arkret_models_discovery::ServerLimits {
+            blob_max_bytes: None,
+            unreferenced_blob_ttl_seconds: None,
+            resumable_upload_incomplete_ttl_seconds: None,
+            resumable_upload_max_bytes: None,
+            resumable_upload_min_chunk_bytes: None,
+            signal_session_max_ttl_seconds: None,
             extensions: limits.into_iter().collect(),
         },
         plaintext_visibility,
