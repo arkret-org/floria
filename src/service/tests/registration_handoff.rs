@@ -45,7 +45,7 @@ fn sign_handoff_request(
         .as_secs();
     let key_component = idempotency_key.map_or("", |_| r#" "idempotency-key""#);
     let components = format!(
-        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\"{key_component})"
+        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\"{key_component})"
     );
     let parameters = format!(
         "{components};created={now};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
@@ -59,7 +59,7 @@ fn sign_handoff_request(
         format!("\"content-digest\": {digest}"),
         "\"source-service-id\": ak:did_core:web:sync.example.com".to_owned(),
         "\"destination-service-id\": ak:did_core:web:push.example.com".to_owned(),
-        "\"arkret-operation\": ak.edge.push.command.apply_registration.v1".to_owned(),
+
     ];
     if let Some(key) = idempotency_key {
         fields.push(format!("\"idempotency-key\": {key}"));
@@ -253,11 +253,6 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     );
 
     let mut describe = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
     assert_eq!(describe.status_code.unwrap(), StatusCode::OK);
@@ -282,11 +277,6 @@ fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::R
         request = request.add_header("Idempotency-Key", key, true);
     }
     request
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_APPLY_REGISTRATION_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", digest, true)
         .add_header("signature-input", input, true)
@@ -305,30 +295,9 @@ fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::R
 }
 
 #[tokio::test]
-async fn handoff_requires_its_registered_operation_selector() {
-    let service = handoff_test_service();
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
-        .json(&body())
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::BAD_REQUEST);
-    let problem = response.take_json::<Value>().await.unwrap();
-    assert!(
-        problem.to_string().contains("operation_selector_required"),
-        "unexpected problem body: {problem}"
-    );
-}
-
-#[tokio::test]
 async fn handoff_never_accepts_an_unsigned_request() {
     let service = handoff_test_service();
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_APPLY_REGISTRATION_V1,
-            true,
-        )
         .add_header(
             SOURCE_SERVICE_ID_HEADER,
             "ak:did_core:web:station.example",

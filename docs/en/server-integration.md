@@ -28,7 +28,6 @@ The caller should set:
 
 | Header | Required | Notes |
 |--------|----------|-------|
-| `Arkret-Operation` | Yes for every `/_arkret/` route | Use the exact versioned selector, such as `ak.edge.push.command.notify.v1` for notify |
 | `Content-Type: application/json` | Yes | Request body must be JSON |
 | `Idempotency-Key` | Recommended | Stable key for retry-safe `/notify` calls |
 | `Authorization: Bearer ...` | Conditional | Only when bearer fallback is configured |

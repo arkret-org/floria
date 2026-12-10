@@ -19,11 +19,6 @@ async fn agent_pause_event_is_silently_consumed_without_fanout() {
     body["event_kind"] = json!("ak.self.agent.pause");
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&body)
         .send(&service)
         .await;
@@ -53,11 +48,6 @@ async fn agent_resume_event_is_silently_consumed_without_fanout() {
     body["event_kind"] = json!("ak.self.agent.resume");
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&body)
         .send(&service)
         .await;
@@ -84,11 +74,6 @@ async fn agent_deactivate_event_is_silently_consumed_without_fanout() {
     body["event_kind"] = json!("ak.self.agent.deactivate");
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&body)
         .send(&service)
         .await;
@@ -108,7 +93,6 @@ async fn agent_deactivate_event_is_silently_consumed_without_fanout() {
 #[tokio::test]
 async fn agent_actor_private_kinds_are_dropped_without_fanout() {
     for kind in [
-        "ak.agent.draft.propose",
         "ak.agent.action_request",
         "ak.agent.action_approve",
         "ak.agent.action_reject",
@@ -122,11 +106,6 @@ async fn agent_actor_private_kinds_are_dropped_without_fanout() {
 
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-                .add_header(
-                    "Arkret-Operation",
-                    arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-                    true,
-                )
                 .json(&body)
                 .send(&service)
                 .await;
@@ -166,11 +145,6 @@ async fn non_agent_event_kind_falls_through_to_push_fanout() {
     body["event_kind"] = json!("ak.message.create");
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&body)
         .send(&service)
         .await;
@@ -198,11 +172,6 @@ async fn non_string_event_kind_is_rejected_as_schema_violation() {
     body["event_kind"] = json!(42);
 
     let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&body)
         .send(&service)
         .await;

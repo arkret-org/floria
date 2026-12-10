@@ -83,7 +83,7 @@ fn sign_request(
     );
     let now = unix_now_secs();
     let signature_input = format!(
-        "sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+        "sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now,
         now + 300
     );
@@ -94,10 +94,10 @@ fn sign_request(
         format!("\"content-digest\": {digest}"),
         "\"source-service-id\": ak:did_core:web:sync.example.com".to_owned(),
         "\"destination-service-id\": ak:did_core:web:push.example.com".to_owned(),
-        "\"arkret-operation\": ak.edge.push.command.notify.v1".to_owned(),
+
         "\"idempotency-key\": fixture".to_owned(),
         format!(
-            "\"@signature-params\": (\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+            "\"@signature-params\": (\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
             now,
             now + 300
         ),
@@ -147,11 +147,6 @@ async fn http_message_signature_authenticates_notify_request() {
 
     let response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", content_digest, true)
         .add_header("signature-input", signature_input, true)
@@ -211,11 +206,6 @@ async fn mtls_profile_authenticates_notify_request() {
 
     let response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", content_digest, true)
         .add_header("signature-input", signature_input, true)
@@ -276,11 +266,6 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
 
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", content_digest, true)
         .add_header("signature-input", signature_input, true)
@@ -354,11 +339,6 @@ async fn rejects_tampered_body() {
 
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", content_digest, true)
         .add_header("signature-input", signature_input, true)
@@ -410,7 +390,7 @@ async fn rejects_signature_missing_required_components() {
     // Intentionally omit `@authority` from the covered components —
     // floria's required-component policy must still trip this.
     let signature_input = format!(
-        "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+        "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now,
         now + 300
     );
@@ -420,10 +400,10 @@ async fn rejects_signature_missing_required_components() {
         format!("\"content-digest\": {digest}"),
         "\"source-service-id\": ak:did_core:web:sync.example.com".to_owned(),
         "\"destination-service-id\": ak:did_core:web:push.example.com".to_owned(),
-        "\"arkret-operation\": ak.edge.push.command.notify.v1".to_owned(),
+
         "\"idempotency-key\": fixture".to_owned(),
         format!(
-            "\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"arkret-operation\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+            "\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
             now,
             now + 300
         ),
@@ -437,11 +417,6 @@ async fn rejects_signature_missing_required_components() {
 
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", digest, true)
         .add_header("signature-input", signature_input, true)

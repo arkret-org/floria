@@ -14,11 +14,6 @@ async fn accepted_devices_are_not_rejected() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device(
             "com.example.app",
             "plaintext-token-should-not-leak",
@@ -38,11 +33,6 @@ async fn notify_endpoint_accepts_active_payload_shape() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "accept")]))
         .send(&service)
         .await;
@@ -59,11 +49,6 @@ async fn describe_endpoint_advertises_gateway_profile() {
     )]);
 
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
 
@@ -127,11 +112,6 @@ async fn gateway_publishes_exact_authenticated_service_resolution() {
     let service = Service::new(build_router(Arc::new(state)));
     let path = arkret_models_identity::canonical_service_resolution_path(&resolution.service_id);
     let mut response = TestClient::get(format!("http://127.0.0.1{path}"))
-        .add_header(
-            "Arkret-Operation",
-            ServiceOperationId::OPEN_SERVICE_READ_RESOLUTION_V1,
-            true,
-        )
         .send(&service)
         .await;
 
@@ -162,11 +142,6 @@ async fn gateway_publishes_exact_authenticated_service_resolution() {
 async fn describe_fails_closed_when_gateway_service_did_is_missing() {
     let service = test_service_with_auth(vec![], NotifyAuthConfig::default());
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
 
@@ -194,11 +169,6 @@ async fn describe_fails_closed_when_gateway_service_did_is_invalid() {
     auth.gateway_service_did = Some("not-a-did".to_owned());
     let service = test_service_with_auth(vec![], auth);
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
 
@@ -221,45 +191,6 @@ async fn describe_fails_closed_when_gateway_service_did_is_invalid() {
 }
 
 #[tokio::test]
-async fn operation_selector_is_required_and_route_bound_before_handlers() {
-    let service = describe_test_service(vec![(
-        "com.example.app",
-        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
-    )]);
-
-    let mut missing = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .send(&service)
-        .await;
-    assert_eq!(missing.status_code, Some(StatusCode::BAD_REQUEST));
-    let missing_body = missing.take_json::<Value>().await.unwrap();
-    assert_eq!(
-        missing_body["type"],
-        json!(format!(
-            "https://arkret.org/problems/{}",
-            arkret_wire::ErrorCode::OPERATION_SELECTOR_REQUIRED
-        ))
-    );
-
-    let mut mismatch = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
-        .send(&service)
-        .await;
-    assert_eq!(mismatch.status_code, Some(StatusCode::UNPROCESSABLE_ENTITY));
-    let mismatch_body = mismatch.take_json::<Value>().await.unwrap();
-    assert_eq!(
-        mismatch_body["type"],
-        json!(format!(
-            "https://arkret.org/problems/{}",
-            arkret_wire::ErrorCode::UNSUPPORTED_OPERATION_VERSION
-        ))
-    );
-}
-
-#[tokio::test]
 async fn describe_separates_claim_levels() {
     // T6.1 — push gateway describe response MUST partition into
     // wire-callable operations + claim-level arrays. floria has no
@@ -273,11 +204,6 @@ async fn describe_separates_claim_levels() {
     )]);
 
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
@@ -313,11 +239,6 @@ async fn describe_does_not_advertise_media_token_self_issue() {
     )]);
 
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
@@ -354,11 +275,6 @@ async fn describe_omits_bearer_mode_when_production_disables_bearer_fallback() {
     );
 
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
@@ -384,11 +300,6 @@ async fn gateway_describe_lives_at_root_meta_position() {
     )]);
 
     let mut server_response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::SERVER_READ_DESCRIBE_V1,
-            true,
-        )
         .send(&service)
         .await;
     assert_eq!(server_response.status_code.unwrap(), StatusCode::OK);
@@ -460,11 +371,6 @@ async fn notify_response_uses_standard_outcome_without_plaintext_tokens() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "accept")]))
         .send(&service)
         .await;
@@ -513,11 +419,6 @@ async fn notify_response_conserves_every_requested_device_id() {
         .collect::<std::collections::HashSet<_>>();
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(devices))
         .send(&service)
         .await;
@@ -544,11 +445,6 @@ async fn notify_rejects_operation_id_in_body() {
     let service = test_service(vec![]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&with_operation_id(
             payload(vec![device("com.example.app", "one")]),
             "ak.edge.push.command.notify.v1",

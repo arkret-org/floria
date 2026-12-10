@@ -343,7 +343,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     //   * `ak.self.agent.{pause, resume, deactivate}` — durable lifecycle. Silently consumed: 200
     //     OK + zero fanout. Current lifecycle and participation admission are evaluated by the
     //     upstream Sync / notification service before it constructs this closed push envelope.
-    //   * `ak.agent.{draft.propose, action_request, action_approve, action_reject}` —
+    //   * `ak.agent.{action_request, action_approve, action_reject}` —
     //     actor-private. Dropped: 200 OK + zero fanout. A future opt-in subscription gate may
     //     upgrade specific kinds onto a dedicated agent-runtime endpoint, but until that mechanism
     //     exists the default is drop.

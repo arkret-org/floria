@@ -14,7 +14,6 @@ mod integration_describe;
 mod internal;
 mod metrics;
 mod notify;
-mod operation_selector;
 mod registration_handoff;
 mod server_describe;
 mod service_resolution;
@@ -31,7 +30,6 @@ fn notify_route(path: &'static str) -> Router {
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::with_hoop(affix_state::inject(state))
-        .hoop(operation_selector::OperationSelectorMiddleware)
         .push(notify_route("_arkret/edge/push/notify"))
         .push(
             Router::with_path("_arkret/edge/push/registrations/apply")

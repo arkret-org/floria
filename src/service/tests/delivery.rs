@@ -12,11 +12,6 @@ async fn rejected_devices_are_reported() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "reject")]))
         .send(&service)
         .await;
@@ -43,11 +38,6 @@ async fn ambiguous_app_ids_are_rejected() {
     ]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "spqr")]))
         .send(&service)
         .await;
@@ -71,11 +61,6 @@ async fn remote_provider_errors_are_not_reported_as_accepted() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "remote")]))
         .send(&service)
         .await;
@@ -106,11 +91,6 @@ async fn internal_gateway_errors_return_caller_retryable_outcome() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "boom")]))
         .send(&service)
         .await;
@@ -134,11 +114,6 @@ async fn temporary_errors_without_durable_retry_return_per_device_backoff() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "retry")]))
         .send(&service)
         .await;
@@ -167,11 +142,6 @@ async fn oversized_requests_are_rejected() {
     )]);
 
     let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .text("x".repeat(MAX_REQUEST_SIZE + 1))
         .send(&service)
         .await;
@@ -191,19 +161,9 @@ async fn per_pushkin_concurrency_limit_does_not_leak_provider_state() {
     )]);
 
     let request_a = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "one")]))
         .send(&service);
     let request_b = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service);
 
@@ -224,11 +184,6 @@ async fn duplicate_device_ids_are_rejected_at_ingress() {
     )]);
 
     let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![
             device("com.example.app", "dup"),
             device("com.example.app", "dup"),
@@ -255,11 +210,6 @@ async fn distinct_device_ids_are_not_deduplicated_within_one_request() {
     );
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![first, second]))
         .send(&service)
         .await;
@@ -276,11 +226,6 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
     let service = test_service(vec![("com.example.app", pushkin)]);
     let unknown = json!({"device_id": "ak:device:0196419b-0000-7000-8000-ffffffffffff"});
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![unknown.clone()]))
         .send(&service)
         .await;
@@ -318,11 +263,6 @@ async fn malformed_device_identity_is_rejected_before_registration_lookup() {
     ] {
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-                .add_header(
-                    "Arkret-Operation",
-                    arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-                    true,
-                )
                 .json(&payload(vec![device]))
                 .send(&service)
                 .await;
@@ -352,11 +292,6 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
             candidate[field] = value;
             let mut response =
                 authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-                    .add_header(
-                        "Arkret-Operation",
-                        arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-                        true,
-                    )
                     .json(&payload(vec![candidate]))
                     .send(&service)
                     .await;
@@ -380,11 +315,6 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
         }
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-                .add_header(
-                    "Arkret-Operation",
-                    arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-                    true,
-                )
                 .json(&body)
                 .send(&service)
                 .await;
@@ -406,11 +336,6 @@ async fn registered_blank_provider_app_is_rejected_without_dispatch() {
     // Invalid routing belongs to retained registration state. The wire carrier
     // still contains only a typed device identity.
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("   ", "blank-registered-app")]))
         .send(&service)
         .await;
@@ -443,11 +368,6 @@ async fn mixed_success_and_temporary_failure_returns_200() {
     ]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![
             device("com.example.ok", "ok"),
             device("com.example.retry", "retry"),
@@ -474,11 +394,6 @@ async fn all_temporary_failures_return_conserved_rejections() {
     )]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&payload(vec![device("com.example.retry", "retry")]))
         .send(&service)
         .await;
@@ -513,22 +428,12 @@ async fn exact_replay_returns_the_original_per_device_outcomes() {
     ]);
 
     let first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&request_body)
         .send(&service)
         .await;
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            "Arkret-Operation",
-            arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1,
-            true,
-        )
         .json(&request_body)
         .send(&service)
         .await;
