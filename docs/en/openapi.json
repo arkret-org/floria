@@ -17,8 +17,8 @@
     "/_arkret/edge/push/notify": {
       "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1notify"
     },
-    "/_arkret/edge/push/registrations:apply": {
-      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1registrations:apply"
+    "/_arkret/edge/push/registrations/apply": {
+      "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1edge~1push~1registrations~1apply"
     },
     "/_arkret/open/services/{service_id}/resolution": {
       "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/paths/~1_arkret~1open~1services~1%7Bservice_id%7D~1resolution"

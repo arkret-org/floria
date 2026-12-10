@@ -55,7 +55,7 @@ forbidden-field list (`attestation_evidence`,
 `audit_purpose`, `attestation_chain`, `audit_policy_version_digest`,
 `trust_domain`) and extended the gateway integration. The former identity-bearing
 account-deactivation broadcast has been retired. Stations revoke registrations
-through the formal signed `/_arkret/edge/push/registrations:apply` surface using
+through the formal signed `/_arkret/edge/push/registrations/apply` surface using
 opaque registration and pairwise target ids; only a verified durable Gateway
 receipt completes that leg. Contact/DM, Agent participation,
 Sidecar, and operation-control admission stay upstream of the push gateway. See
@@ -250,7 +250,7 @@ Registration state has two supported sources: shared authoritative storage
 inside the same operational, logging, audit and trust boundary as the Station,
 or the signed opaque registration handoff in `push-notifications.md` §3.4.
 An independently stored Gateway uses
-`POST /_arkret/edge/push/registrations:apply`; the Station verifies and durably
+`POST /_arkret/edge/push/registrations/apply`; the Station verifies and durably
 saves the Gateway receipt before considering that registration available.
 Account and principal identities remain inside the Station boundary. Notify
 cannot create or repair an unknown registration.

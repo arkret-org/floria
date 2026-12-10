@@ -107,7 +107,7 @@ errors use the Arkret Problem response described in the [OpenAPI document](./ope
 ## Account deactivation
 
 Stations revoke each formal registration through the signed
-`POST /_arkret/edge/push/registrations:apply` operation with `state: revoked`.
+`POST /_arkret/edge/push/registrations/apply` operation with `state: revoked`.
 The closed SDK request contains an opaque registration id, pairwise push target
 and Device id. It never contains an AccountId or principal DID. The Gateway
 terminalizes the provider route and returns the durable signed installation

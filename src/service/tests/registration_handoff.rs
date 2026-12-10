@@ -273,7 +273,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
 }
 
 fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::RequestBuilder {
-    let target = "http://127.0.0.1/_arkret/edge/push/registrations:apply";
+    let target = "http://127.0.0.1/_arkret/edge/push/registrations/apply";
     let bytes = serde_json::to_vec(body).unwrap();
     let (digest, input, signature) =
         sign_handoff_request([1_u8; 32], target, &bytes, idempotency_key);
@@ -307,7 +307,7 @@ fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::R
 #[tokio::test]
 async fn handoff_requires_its_registered_operation_selector() {
     let service = handoff_test_service();
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations:apply")
+    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
         .json(&body())
         .send(&service)
         .await;
@@ -323,7 +323,7 @@ async fn handoff_requires_its_registered_operation_selector() {
 #[tokio::test]
 async fn handoff_never_accepts_an_unsigned_request() {
     let service = handoff_test_service();
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations:apply")
+    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
         .add_header(
             "Arkret-Operation",
             arkret_wire::ServiceOperationId::EDGE_PUSH_COMMAND_APPLY_REGISTRATION_V1,

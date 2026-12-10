@@ -104,9 +104,7 @@ async fn describe_endpoint_advertises_gateway_profile() {
     );
     assert_eq!(
         body["supported_operation_bundles"],
-        json!([
-            "ak.operation_bundle.push_gateway.http_notify.v1"
-        ])
+        json!(["ak.operation_bundle.push_gateway.http_notify.v1"])
     );
     assert_eq!(body["transport_bindings"][0]["kind"], "http_json");
     assert_eq!(

@@ -34,7 +34,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .hoop(operation_selector::OperationSelectorMiddleware)
         .push(notify_route("_arkret/edge/push/notify"))
         .push(
-            Router::with_path("_arkret/edge/push/registrations:apply")
+            Router::with_path("_arkret/edge/push/registrations/apply")
                 .post(registration_handoff::apply),
         )
         .push(
