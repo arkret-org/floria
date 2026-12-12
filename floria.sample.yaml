@@ -83,6 +83,8 @@ http:
     max_attempt_count: 5
     default_backoff_seconds: 30
     max_backoff_seconds: 900
+    max_pending_jobs: 100000
+    max_pending_bytes: 536870912
     dead_letter_capacity: 1024
     poll_interval_ms: 1000
     batch_item_count: 32

@@ -24,6 +24,9 @@ use crate::postgres_support::PostgresPool;
 /// against the wrong scope.
 const RETRY_QUEUE_AAD: &[u8] = b"floria:retry_queue:v1";
 const RETRY_NONCE_LEN: usize = 12;
+// Reserve space for the longest redacted error and growth of the retry
+// timestamp and attempt count, including base64 expansion.
+const RETRY_HEADROOM: i64 = 128;
 
 /// Wraps an AEAD key for encrypting on-disk retry envelopes. The wire
 /// shape is `base64(nonce || ciphertext)`; the key material is hashed
@@ -148,6 +151,10 @@ pub struct RetryQueueConfig {
     pub max_attempt_count: u32,
     pub default_backoff: Duration,
     pub max_backoff: Duration,
+    /// Maximum live jobs per gateway, including leased and delayed work.
+    pub max_pending_jobs: u32,
+    /// Maximum reserved ciphertext bytes per gateway.
+    pub max_pending_bytes: u64,
     pub dead_letter_capacity: usize,
 }
 
@@ -157,7 +164,30 @@ impl Default for RetryQueueConfig {
             max_attempt_count: 5,
             default_backoff: Duration::from_secs(30),
             max_backoff: Duration::from_secs(15 * 60),
+            max_pending_jobs: 100_000,
+            max_pending_bytes: 512 * 1024 * 1024,
             dead_letter_capacity: 1024,
+        }
+    }
+}
+
+impl RetryQueueConfig {
+    fn reject_overflow(&self, response: &mut PushNotifyHttpResponse) {
+        use arkret_models_integration::{
+            PushGatewaySubmissionOutcome, PushNotifyGatewayStatus, PushNotifyReasonCode,
+        };
+        let delay = self
+            .default_backoff
+            .as_millis()
+            .clamp(1, 9_007_199_254_740_991) as u64;
+        for outcome in &mut response.body.outcomes {
+            if outcome.gateway_status == PushNotifyGatewayStatus::Accepted {
+                *outcome = PushGatewaySubmissionOutcome::rejected(
+                    outcome.device_id.clone(),
+                    PushNotifyReasonCode::RateLimited,
+                    Some(delay),
+                );
+            }
         }
     }
 }
@@ -280,16 +310,28 @@ impl RetryQueue {
                     Decision::Conflict
                 });
             }
-            if let Some((response, jobs)) = plan {
-                m.receipts
-                    .insert(s.key.clone(), (s.fingerprint.clone(), response));
+            let Some((mut response, jobs)) = plan else {
+                return Ok(Decision::Miss);
+            };
+            let mut bytes = 0u64;
+            for job in m.jobs.iter().chain(&jobs) {
+                let len = serde_json::to_vec(job)?.len() + RETRY_NONCE_LEN + 16;
+                bytes += (len.div_ceil(3) * 4) as u64 + RETRY_HEADROOM as u64;
+            }
+            if m.jobs.len() + jobs.len() > self.config.max_pending_jobs as usize
+                || bytes > self.config.max_pending_bytes
+            {
+                self.config.reject_overflow(&mut response);
+            } else {
                 m.jobs.extend(jobs);
             }
-            return Ok(Decision::New);
+            m.receipts
+                .insert(s.key.clone(), (s.fingerprint.clone(), response.clone()));
+            return Ok(Decision::Committed(response));
         }
         let s = s.clone();
-        self.run(move |pg| pg.decide(&s, plan.as_ref().map(|(r, j)| (r, j.as_slice()))))
-            .await
+        let config = self.config.clone();
+        self.run(move |pg| pg.decide(&s, plan, &config)).await
     }
     pub(crate) async fn status(
         self: &Arc<Self>,
@@ -387,7 +429,8 @@ pub async fn run_worker(
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut last_sample = None;
-    loop {
+    let mut registration = RegistrationBackoff::default();
+    'worker: loop {
         if *shutdown.borrow() || shutdown.has_changed().is_err() {
             break;
         }
@@ -397,7 +440,7 @@ pub async fn run_worker(
             last_sample = Some(Instant::now());
             let capacity = queue.config.dead_letter_capacity as i64;
             match queue.run(move |pg| pg.maintain(capacity)).await {
-                Ok(depth) => crate::metrics::set_retry_queue_depth(depth),
+                Ok((depth, bytes)) => crate::metrics::set_retry_queue_usage(depth, bytes),
                 Err(error) => tracing::warn!(%error,"notify maintenance failed"),
             }
         }
@@ -417,7 +460,7 @@ pub async fn run_worker(
             // Claim one at a time so a slow provider cannot exhaust another device's lease.
             let action = match tokio::time::timeout(
                 Duration::from_secs(90),
-                deliver(&queue, &state, &mut claim.job),
+                deliver(&queue, &state, &mut claim.job, &mut registration),
             )
             .await
             {
@@ -433,7 +476,16 @@ pub async fn run_worker(
                 Ok(false) => tracing::warn!(id, "expired notify claim"),
                 Err(error) => {
                     tracing::error!(%error,id,"notify confirmation failed");
-                    break;
+                    if registration.pause.is_none() {
+                        break;
+                    }
+                }
+            }
+            // A registration outage affects the whole worker, not one device.
+            if let Some(delay) = registration.pause.take() {
+                tokio::select! {
+                    _=tokio::time::sleep(delay)=>continue 'worker,
+                    _=shutdown.changed()=>return,
                 }
             }
         }
@@ -443,7 +495,27 @@ pub async fn run_worker(
     }
 }
 
-async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnvelope) -> Action {
+#[derive(Default)]
+struct RegistrationBackoff {
+    failures: u32,
+    pause: Option<Duration>,
+}
+
+impl RegistrationBackoff {
+    fn failed(&mut self, queue: &RetryQueue) -> Action {
+        let delay = queue.next_retry_at(self.failures);
+        self.failures = self.failures.saturating_add(1);
+        self.pause = Some(delay);
+        Action::Wait(delay)
+    }
+}
+
+async fn deliver(
+    queue: &RetryQueue,
+    state: &crate::AppState,
+    job: &mut RetryEnvelope,
+    registration: &mut RegistrationBackoff,
+) -> Action {
     use crate::error::DispatchError;
     use crate::metrics;
     let notification = &job.notification;
@@ -462,22 +534,24 @@ async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnv
         return Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER);
     }
 
-    let device = match state
-        .resolve_registration(&job.source_id, target, &requested.device_id)
-        .await
-    {
-        Ok(Some(d))
+    let lookup = state.resolve_registration(&job.source_id, target, &requested.device_id);
+    let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
+        Ok(Ok(Some(d)))
             if d.registration_id.as_str() == job.registration_id
                 && (!job.allow_plaintext_metadata || d.visible_notification_opt_in) =>
         {
             d
         }
-        Ok(_) => {
+        Ok(Ok(_)) => {
+            registration.failures = 0;
             job.last_error = "registration no longer current".into();
             metrics::notify_dead_letter(&job.pushkin, "registration_unknown");
             return Action::Dead;
         }
-        Err(_) => return Action::Wait(queue.config.default_backoff),
+        Ok(Err(_)) | Err(_) => {
+            job.last_error = "registration lookup unavailable".into();
+            return registration.failed(queue);
+        }
     };
     let app_id = device.app_id.as_deref().unwrap_or_default();
     let candidates = state.registry.find_pushkins(app_id);
@@ -518,7 +592,7 @@ async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnv
                     .is_err()
             {
                 job.last_error = "registration invalidation persistence failed".into();
-                return Action::Wait(queue.config.default_backoff);
+                return registration.failed(queue);
             }
             job.last_error = "provider rejected device".into();
             Action::Dead
@@ -538,6 +612,7 @@ async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnv
             }
         }
     };
+    registration.failures = 0;
     let outcome = match action {
         Action::Delivered => "delivered",
         Action::Wait(_) => "retry",
@@ -565,6 +640,9 @@ async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnv
 }
 #[cfg(test)]
 mod tests {
+    mod capacity_probe {
+        include!("retry_queue/capacity_probe.rs");
+    }
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1102,6 +1180,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn postgres_concurrent_admission_and_stable_overload_receipts() {
+        use arkret_models_integration::{
+            PushGatewaySubmissionOutcome as Outcome, PushNotifyReasonCode as Reason,
+        };
+        let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap();
+        let namespace = uuid::Uuid::new_v4().to_string();
+        let cipher = RetryQueueCipher::new(b"test-key");
+        let job = RetryEnvelope::new(
+            "req",
+            "test",
+            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
+            test_notification(),
+            Duration::ZERO,
+            "",
+        );
+        let bytes = cipher
+            .encrypt(&serde_json::to_vec(&job).unwrap())
+            .unwrap()
+            .len() as u64
+            + RETRY_HEADROOM as u64;
+        let open = |max_pending_jobs, max_pending_bytes| {
+            RetryQueue::postgres(
+                RetryQueueConfig {
+                    max_pending_jobs,
+                    max_pending_bytes,
+                    ..Default::default()
+                },
+                url.clone(),
+                namespace.clone(),
+                cipher.clone(),
+            )
+        };
+        let a = Arc::new(open(1, bytes * 2).await.unwrap());
+        let b = Arc::new(open(1, bytes * 2).await.unwrap());
+        let limited = Arc::new(open(2, bytes - 1).await.unwrap());
+        let exact = Arc::new(open(2, bytes).await.unwrap());
+        let id = job.notification.devices[0].device_id.clone();
+        let invalid = Outcome::rejected(
+            serde_json::from_value(serde_json::json!(
+                "ak:device:0196419b-0000-7000-8000-000000000002"
+            ))
+            .unwrap(),
+            Reason::PushTargetUnknown,
+            None,
+        );
+        let response = PushNotifyHttpResponse::new(
+            "req",
+            job.notification.push_target_id.clone().unwrap(),
+            vec![Outcome::accepted(id.clone()), invalid.clone()],
+        );
+        let plan = || Some((response.clone(), vec![job.clone()]));
+        let key = |k: &str| Submission {
+            key: k.into(),
+            key_hash: k.into(),
+            fingerprint: "body".into(),
+        };
+        let x = key("x");
+        let y = key("y");
+        let (left, right) = tokio::join!(a.decide(&x, plan()), b.decide(&y, plan()));
+        let (Decision::Committed(l), Decision::Committed(r)) = (left.unwrap(), right.unwrap())
+        else {
+            panic!("first submissions must both commit")
+        };
+        let (loser, denied, winner) = if l == response {
+            (&y, r, l)
+        } else {
+            (&x, l, r)
+        };
+        assert_eq!(winner, response);
+        assert_eq!(
+            denied.body.outcomes,
+            vec![
+                Outcome::rejected(id, Reason::RateLimited, Some(30_000)),
+                invalid
+            ]
+        );
+        assert_eq!(
+            a.run(|pg| pg.maintain(1024)).await.unwrap(),
+            (1, bytes as i64)
+        );
+        let claim = a.claim().await.unwrap().unwrap();
+        assert!(a.settle(claim, Action::Delivered).await.unwrap());
+        assert!(matches!(a.decide(loser,plan()).await.unwrap(),Decision::Replay(r) if r==denied));
+        assert!(matches!(
+            a.decide(
+                &Submission {
+                    fingerprint: "different".into(),
+                    ..loser.clone()
+                },
+                plan()
+            )
+            .await
+            .unwrap(),
+            Decision::Conflict
+        ));
+        assert!(
+            matches!(limited.decide(&key("too-large"),plan()).await.unwrap(),Decision::Committed(r) if r==denied)
+        );
+        assert!(
+            matches!(exact.decide(&key("retry"),plan()).await.unwrap(),Decision::Committed(r) if r==response)
+        );
+        assert_eq!(
+            a.run(|pg| pg.maintain(1024)).await.unwrap(),
+            (1, bytes as i64)
+        );
+        let claim = b.claim().await.unwrap().unwrap();
+        assert!(b.settle(claim, Action::Delivered).await.unwrap());
+        assert_eq!(a.run(|pg| pg.maintain(1024)).await.unwrap(), (0, 0));
+    }
+
+    #[tokio::test]
     async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap();
         let namespace = uuid::Uuid::new_v4().to_string();
@@ -1150,12 +1339,15 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(matches!(b.decide(&s, None).await.unwrap(), Decision::New));
+        assert!(matches!(b.decide(&s, None).await.unwrap(), Decision::Miss));
+        assert_eq!(b.run(|pg| pg.maintain(1024)).await.unwrap(), (0, 0));
         assert!(b.claim().await.unwrap().is_none());
         let plan = || Some((response.clone(), vec![job.clone(), second.clone()]));
         let (x, y) = tokio::join!(a.decide(&s, plan()), b.decide(&s, plan()));
         match (x.unwrap(), y.unwrap()) {
-            (Decision::New, Decision::Replay(r)) | (Decision::Replay(r), Decision::New) => {
+            (Decision::Committed(first), Decision::Replay(r))
+            | (Decision::Replay(r), Decision::Committed(first)) => {
+                assert_eq!(first, response);
                 assert_eq!(r, response)
             }
             other => panic!("{other:?}"),
@@ -1168,10 +1360,15 @@ mod tests {
             b.decide(&conflict, plan()).await.unwrap(),
             Decision::Conflict
         ));
+        let (depth, bytes) = a.run(|pg| pg.maintain(1024)).await.unwrap();
+        assert_eq!(depth, 2);
+        assert!(bytes > 0);
         let first = a.claim().await.unwrap().unwrap();
         let stale = a.claim().await.unwrap().unwrap();
         assert!(b.claim().await.unwrap().is_none());
         assert!(a.settle(first, Action::Delivered).await.unwrap());
+        let usage = a.run(|pg| pg.maintain(1024)).await.unwrap();
+        assert_eq!(usage.0, 1);
         drop(a);
         drop(b);
         let c = Arc::new(open().await.unwrap());
@@ -1185,9 +1382,11 @@ mod tests {
                 .await
                 .unwrap()
         );
+        assert_eq!(c.run(|pg| pg.maintain(1024)).await.unwrap(), usage);
         let last = c.claim().await.unwrap().unwrap();
         assert!(c.settle(last, Action::Dead).await.unwrap());
         assert_eq!(c.dead_letter_snapshot_async(2).await.unwrap().len(), 1);
+        assert_eq!(c.run(|pg| pg.maintain(1024)).await.unwrap(), (0, 0));
         let other = Submission {
             key: "key-2".into(),
             ..s.clone()
@@ -1196,6 +1395,7 @@ mod tests {
         c.run(|pg| pg.expire_for_test(true)).await.unwrap();
         assert!(c.claim().await.unwrap().is_none());
         assert!(c.claim().await.unwrap().is_none());
+        assert_eq!(c.run(|pg| pg.maintain(1024)).await.unwrap(), (0, 0));
         c.run(|pg| pg.check_quarantine_and_cleanup()).await.unwrap();
     }
 

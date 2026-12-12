@@ -573,6 +573,8 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let mut outcomes = Vec::with_capacity(notification.devices.len());
     let mut jobs = Vec::new();
     let mut rejected = Vec::new();
+    let mut template = notification.clone();
+    template.devices.clear();
     for (route, registration) in notification.devices.iter().zip(&registrations) {
         let id = route.device_id.clone();
         let Some(device) = registration else {
@@ -606,7 +608,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             source.clone(),
             PushNotificationEnvelope {
                 devices: vec![route.clone()],
-                ..notification.clone()
+                ..template.clone()
             },
             Duration::ZERO,
             "",
@@ -651,12 +653,9 @@ impl Receipt<'_> {
         plan: Option<(PushNotifyHttpResponse, Vec<RetryEnvelope>)>,
         res: &mut Response,
     ) -> bool {
-        let response = plan.as_ref().map(|(r, _)| r.clone());
         let response = match self.queue.decide(&self.submission, plan).await {
-            Ok(Decision::New) => {
-                let Some(response) = response else {
-                    return false;
-                };
+            Ok(Decision::Miss) => return false,
+            Ok(Decision::Committed(response)) => {
                 app_metrics::notify_dedup_lookup("miss");
                 app_metrics::notify_delivery_outcomes(
                     response.accepted(),

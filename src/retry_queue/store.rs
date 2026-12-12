@@ -9,7 +9,8 @@ pub(crate) struct Submission {
 
 #[derive(Debug)]
 pub(crate) enum Decision {
-    New,
+    Miss,
+    Committed(PushNotifyHttpResponse),
     Replay(PushNotifyHttpResponse),
     Conflict,
 }
@@ -28,6 +29,11 @@ impl Store {
             tx.batch_execute("SELECT pg_advisory_xact_lock(hashtext('floria_notify_schema'))")
                 .await?;
             tx.batch_execute(include_str!("schema.sql")).await?;
+            tx.execute(
+                "INSERT INTO floria_notify_usage (gateway) VALUES ($1) ON CONFLICT DO NOTHING",
+                &[&gateway],
+            )
+            .await?;
             tx.commit().await?;
             Ok(())
         })?;
@@ -41,7 +47,7 @@ impl Store {
     pub(super) fn ready(&self) -> Result<()> {
         self.pool.with_client(async |client| {
             client
-                .batch_execute("SELECT 1 FROM floria_notify_receipts, floria_notify_jobs LIMIT 0")
+                .batch_execute("SELECT reserved_bytes FROM floria_notify_receipts, floria_notify_jobs, floria_notify_usage LIMIT 0")
                 .await?;
             Ok(())
         })
@@ -52,36 +58,97 @@ impl Store {
     pub(super) fn decide(
         &self,
         submission: &Submission,
-        plan: Option<(&PushNotifyHttpResponse, &[RetryEnvelope])>,
+        plan: Option<(PushNotifyHttpResponse, Vec<RetryEnvelope>)>,
+        config: &RetryQueueConfig,
     ) -> Result<Decision> {
         self.pool.with_client(async |client| {
-            let tx=client.transaction().await?;
-            let key=&submission.key;
-            if let Some((response,jobs))=plan {
+            let tx = client.transaction().await?;
+            let key = &submission.key;
+            let lookup_only = plan.is_none();
+            if let Some((mut response, jobs)) = plan {
                 tx.batch_execute("SET LOCAL synchronous_commit = on").await?;
-                let inserted=tx.execute("INSERT INTO floria_notify_receipts(gateway, request_key, key_hash, fingerprint, response)
-                    VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
-                    &[&self.gateway,key,&submission.key_hash,&submission.fingerprint,&serde_json::to_string(response)?]).await?;
-                if inserted==1 {
-                    for job in jobs {
-                        let device=job.notification.devices[0].device_id.as_str();
-                        let payload=self.cipher.encrypt(&serde_json::to_vec(job)?)?;
-                        tx.execute("INSERT INTO floria_notify_jobs(gateway, request_key, device_id, payload,due)
-                            VALUES ($1,$2,$3,$4,CASE WHEN $5::bigint>0 THEN to_timestamp(ceil(extract(epoch FROM clock_timestamp())/$5)*$5) ELSE clock_timestamp() END)", &[&self.gateway,key,&device,&payload,&(job.bucket_seconds as i64)]).await?;
+                let inserted = tx.execute(
+                    "INSERT INTO floria_notify_receipts(gateway, request_key, key_hash, fingerprint, response)
+                     VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+                    &[&self.gateway, key, &submission.key_hash, &submission.fingerprint, &serde_json::to_string(&response)?],
+                ).await?;
+                if inserted == 1 {
+                    if !self.admit(&tx, key, jobs, config).await? {
+                        config.reject_overflow(&mut response);
+                        tx.execute(
+                            "UPDATE floria_notify_receipts SET response=$3 WHERE gateway=$1 AND request_key=$2",
+                            &[&self.gateway, key, &serde_json::to_string(&response)?],
+                        ).await?;
                     }
                     tx.commit().await?;
-                    return Ok(Decision::New)
+                    return Ok(Decision::Committed(response));
                 }
             }
-            let result=tx.query_opt("SELECT fingerprint,response FROM floria_notify_receipts WHERE gateway=$1 AND request_key=$2",
-                &[&self.gateway,key]).await?;
+            let result = tx.query_opt(
+                "SELECT fingerprint,response FROM floria_notify_receipts WHERE gateway=$1 AND request_key=$2",
+                &[&self.gateway, key],
+            ).await?;
             match result {
-                Some(row) if row.get::<_,&str>(0)==submission.fingerprint => Ok(Decision::Replay(serde_json::from_str(row.get(1))?)),
-                Some(_)=>Ok(Decision::Conflict),
-                None if plan.is_none()=>Ok(Decision::New),
-                None=>anyhow::bail!("concurrent receipt expired during replay"),
+                Some(row) if row.get::<_, &str>(0) == submission.fingerprint => {
+                    Ok(Decision::Replay(serde_json::from_str(row.get(1))?))
+                }
+                Some(_) => Ok(Decision::Conflict),
+                None if lookup_only => Ok(Decision::Miss),
+                None => anyhow::bail!("concurrent receipt expired during replay"),
             }
         })
+    }
+
+    async fn admit(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        key: &str,
+        jobs: Vec<RetryEnvelope>,
+        config: &RetryQueueConfig,
+    ) -> Result<bool> {
+        if jobs.is_empty() {
+            return Ok(true);
+        }
+        let count = i64::try_from(jobs.len())?;
+        let max_jobs = i64::from(config.max_pending_jobs);
+        let max_bytes = i64::try_from(config.max_pending_bytes)?;
+        if count > max_jobs {
+            return Ok(false);
+        }
+        let mut bytes = 0i64;
+        let mut devices = Vec::with_capacity(jobs.len());
+        let mut payloads = Vec::with_capacity(jobs.len());
+        let mut buckets = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            let payload = self.cipher.encrypt(&serde_json::to_vec(&job)?)?;
+            let cost = i64::try_from(payload.len())? + RETRY_HEADROOM;
+            if cost > max_bytes - bytes {
+                return Ok(false);
+            }
+            bytes += cost;
+            devices.push(job.notification.devices[0].device_id.to_string());
+            payloads.push(payload);
+            buckets.push(i64::try_from(job.bucket_seconds)?);
+        }
+        // Serialize only the final reservation and bulk insert, never the
+        // encryption work. A failed insert rolls back both counters and receipt.
+        let reserved = tx.execute(
+            "UPDATE floria_notify_usage SET pending_jobs=pending_jobs+$2, pending_bytes=pending_bytes+$3
+             WHERE gateway=$1 AND pending_jobs <= $4::bigint - $2::bigint AND pending_bytes <= $5::bigint - $3::bigint",
+            &[&self.gateway, &count, &bytes, &max_jobs, &max_bytes],
+        ).await?;
+        if reserved == 0 {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO floria_notify_jobs(gateway,request_key,device_id,payload,reserved_bytes,due)
+             SELECT $1,$2,device,payload,octet_length(payload)+$6::bigint,
+                 CASE WHEN bucket>0 THEN to_timestamp(ceil(extract(epoch FROM clock_timestamp())/bucket)*bucket)
+                      ELSE clock_timestamp() END
+             FROM unnest($3::text[], $4::text[], $5::bigint[]) AS job(device,payload,bucket)",
+            &[&self.gateway, &key, &devices, &payloads, &buckets, &RETRY_HEADROOM],
+        ).await?;
+        Ok(true)
     }
 
     pub(super) fn status(&self, key_hash: &str) -> Result<Option<PushNotifyHttpResponse>> {
@@ -96,7 +163,7 @@ impl Store {
         })
     }
 
-    pub(super) fn maintain(&self, capacity: i64) -> Result<i64> {
+    pub(super) fn maintain(&self, capacity: i64) -> Result<(i64, i64)> {
         self.pool.with_client(async |client|{
             client.execute("DELETE FROM floria_notify_jobs WHERE id IN (SELECT id FROM floria_notify_jobs
                 WHERE gateway=$1 AND terminal='dead' ORDER BY due DESC,id DESC OFFSET $2 LIMIT 256)",&[&self.gateway,&capacity]).await?;
@@ -104,7 +171,11 @@ impl Store {
                 (SELECT r.request_key FROM floria_notify_receipts r WHERE r.gateway=$1 AND created_at < now()-interval '24 hours'
                  AND NOT EXISTS (SELECT 1 FROM floria_notify_jobs j WHERE j.gateway=r.gateway AND j.request_key=r.request_key)
                  ORDER BY created_at LIMIT 256)",&[&self.gateway]).await?;
-            Ok(client.query_one("SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1 AND terminal IS NULL",&[&self.gateway]).await?.get(0))
+            let row = client.query_one(
+                "SELECT pending_jobs,pending_bytes FROM floria_notify_usage WHERE gateway=$1",
+                &[&self.gateway],
+            ).await?;
+            Ok((row.get(0), row.get(1)))
         })
     }
 

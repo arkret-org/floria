@@ -154,6 +154,8 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
         max_attempt_count: queue_config.max_attempt_count,
         default_backoff: std::time::Duration::from_secs(queue_config.default_backoff_seconds),
         max_backoff: std::time::Duration::from_secs(queue_config.max_backoff_seconds),
+        max_pending_jobs: queue_config.max_pending_jobs,
+        max_pending_bytes: queue_config.max_pending_bytes,
         dead_letter_capacity: queue_config.dead_letter_capacity as usize,
     };
     let queue = Arc::new(

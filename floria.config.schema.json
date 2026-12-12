@@ -500,6 +500,18 @@
               "minimum": 1,
               "type": "integer"
             },
+            "max_pending_bytes": {
+              "default": 536870912,
+              "maximum": 9223372036854775807,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_pending_jobs": {
+              "default": 100000,
+              "maximum": 4294967295,
+              "minimum": 1,
+              "type": "integer"
+            },
             "poll_interval_ms": {
               "default": 1000,
               "minimum": 100,

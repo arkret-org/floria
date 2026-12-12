@@ -119,6 +119,8 @@ fn http_schema() -> Value {
                     "max_attempt_count": {"type": "integer", "minimum": 1, "default": 5},
                     "default_backoff_seconds": {"type": "integer", "minimum": 1, "default": 30},
                     "max_backoff_seconds": {"type": "integer", "minimum": 1, "default": 900},
+                    "max_pending_jobs": {"type": "integer", "minimum": 1, "maximum": 4294967295u64, "default": 100000},
+                    "max_pending_bytes": {"type": "integer", "minimum": 1, "maximum": i64::MAX, "default": 536870912},
                     "dead_letter_capacity": {"type": "integer", "minimum": 1, "default": 1024},
                     "poll_interval_ms": {"type": "integer", "minimum": 100, "default": 1000},
                     "batch_item_count": {"type": "integer", "minimum": 1, "default": 32},

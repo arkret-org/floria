@@ -287,8 +287,17 @@ pub fn set_device_dedup_cache_size(value: i64) {
     DEVICE_DEDUP_CACHE_SIZE_GAUGE.set(value);
 }
 
-pub fn set_retry_queue_depth(value: i64) {
-    RETRY_QUEUE_DEPTH_GAUGE.set(value);
+static RETRY_QUEUE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "floria_retry_queue_reserved_bytes",
+        "Bytes reserved for pending encrypted jobs, including leased work"
+    )
+    .expect("register floria_retry_queue_reserved_bytes")
+});
+
+pub fn set_retry_queue_usage(depth: i64, bytes: i64) {
+    RETRY_QUEUE_DEPTH_GAUGE.set(depth);
+    RETRY_QUEUE_BYTES.set(bytes);
 }
 
 /// Set the labelled retry-queue depth. Provider totals use the Realm label

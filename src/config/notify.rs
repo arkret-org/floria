@@ -118,6 +118,10 @@ pub struct NotifyRetryQueueConfig {
     pub max_attempt_count: u32,
     pub default_backoff_seconds: u64,
     pub max_backoff_seconds: u64,
+    /// Maximum live jobs per gateway, including leased and delayed work.
+    pub max_pending_jobs: u32,
+    /// Maximum reserved ciphertext bytes per gateway.
+    pub max_pending_bytes: u64,
     pub dead_letter_capacity: u32,
     pub poll_interval_ms: u64,
     pub batch_item_count: u32,
@@ -141,6 +145,8 @@ impl Default for NotifyRetryQueueConfig {
             max_attempt_count: 5,
             default_backoff_seconds: 30,
             max_backoff_seconds: 15 * 60,
+            max_pending_jobs: 100_000,
+            max_pending_bytes: 512 * 1024 * 1024,
             dead_letter_capacity: 1024,
             poll_interval_ms: 1_000,
             batch_item_count: 32,
@@ -182,6 +188,11 @@ impl NotifyRetryQueueConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if self.max_pending_jobs == 0 || !(1..=i64::MAX as u64).contains(&self.max_pending_bytes) {
+            bail!(
+                "notify_retry_queue requires positive max_pending_jobs and max_pending_bytes within PostgreSQL limits"
+            )
+        }
         if self.dead_letter_capacity == 0 {
             bail!("dead_letter_capacity must be positive")
         }
