@@ -11,7 +11,7 @@ from an authenticated Station, resolves the durable device registration, and
 dispatches a blind or visible wakeup to APNs / FCM / WebPush / the domestic
 Android OEM providers. It is not an Account Authority and not a Station.
 
-floria authors no Realm Event and holds no `RealmCommit`. Its only contact with
+floria authors no Realm Event and holds no `StreamCommit`. Its only contact with
 the authority-commit protocol is at two seams: the durable registration row that
 a Station writes, and the account-deactivation fanout broadcast a Station sends.
 This file records, per product entry point, where the capability lives now and
@@ -146,7 +146,7 @@ field or a protocol-only name.
   `DeviceRevocationGateSelector`: `{principal_id, station_id, device_id,
   authorization_ref}`, where `authorization_ref` is a closed
   `CommittedEventRef` (`event_id`, `commit_id`, `stream_ref`,
-  `stream_position`) naming the `RealmCommit` that authorised the device. It is
+  `stream_position`) naming the `StreamCommit` that authorised the device. It is
   the carrier that makes `push-notifications.md` §3.3/§3.4's requirement
   reachable — "注册更新、注销、设备撤销、过期与 provider 失效回收 MUST 对
   Gateway 的后续接管生效" — because without it a revocation decision has no

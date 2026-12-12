@@ -28,12 +28,7 @@ fn body() -> Value {
     })
 }
 
-fn sign_handoff_request(
-    seed: [u8; 32],
-    target_uri: &str,
-    body: &[u8],
-    idempotency_key: Option<&str>,
-) -> (String, String, String) {
+fn sign_handoff_request(seed: [u8; 32], target_uri: &str, body: &[u8]) -> (String, String, String) {
     let signing_key = SigningKey::from_bytes(&seed);
     let digest = format!(
         "sha-256=:{}:",
@@ -43,9 +38,8 @@ fn sign_handoff_request(
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let key_component = idempotency_key.map_or("", |_| r#" "idempotency-key""#);
     let components = format!(
-        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\"{key_component})"
+        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\")"
     );
     let parameters = format!(
         "{components};created={now};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
@@ -59,11 +53,7 @@ fn sign_handoff_request(
         format!("\"content-digest\": {digest}"),
         "\"source-service-id\": ak:did_core:web:sync.example.com".to_owned(),
         "\"destination-service-id\": ak:did_core:web:push.example.com".to_owned(),
-
     ];
-    if let Some(key) = idempotency_key {
-        fields.push(format!("\"idempotency-key\": {key}"));
-    }
     fields.push(format!("\"@signature-params\": {parameters}"));
     let signing_string = fields.join("\n");
     let signature = signing_key.sign(signing_string.as_bytes());
@@ -141,7 +131,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     );
     let mut changed = request_body.clone();
     changed["registration_id"] = json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
-    let mut rejected = signed_handoff(&request_body, None)
+    let mut rejected = signed_handoff(&request_body)
         .json(&changed)
         .send(&service)
         .await;
@@ -153,7 +143,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .unwrap()
             .contains("signature_invalid")
     );
-    let mut response = signed_handoff(&request_body, None).send(&service).await;
+    let mut response = signed_handoff(&request_body).send(&service).await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let outcome = response.take_json::<Value>().await.unwrap();
     assert_eq!(
@@ -185,9 +175,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     let revoked_json = serde_json::to_value(&revoked).unwrap();
     assert!(revoked_json.get("account_id").is_none());
     assert!(revoked_json.get("actor_id").is_none());
-    let mut response = signed_handoff(&revoked_json, Some("handoff-revoke"))
-        .send(&service)
-        .await;
+    let mut response = signed_handoff(&revoked_json).send(&service).await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let revoked_outcome: arkret_models_integration::PushRegistrationHandoffResponseBody =
         response.take_json().await.unwrap();
@@ -224,11 +212,9 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .is_none()
     );
     // Refresh the transport signature using real time while preserving the
-    // exact opaque request and idempotency key of the lost-response retry.
+    // exact opaque request body of the lost-response retry.
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let mut replay = signed_handoff(&revoked_json, Some("handoff-revoke"))
-        .send(&service)
-        .await;
+    let mut replay = signed_handoff(&revoked_json).send(&service).await;
     assert_eq!(replay.status_code.unwrap(), StatusCode::OK);
     assert_eq!(
         replay
@@ -237,8 +223,9 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .unwrap(),
         revoked_outcome
     );
-    let conflict = signed_handoff(&request_body, None).send(&service).await;
-    assert_eq!(conflict.status_code.unwrap(), StatusCode::CONFLICT);
+    let mut original = signed_handoff(&request_body).send(&service).await;
+    assert_eq!(original.status_code.unwrap(), StatusCode::OK);
+    assert_eq!(original.take_json::<Value>().await.unwrap(), outcome);
     assert!(
         store
             .resolve(
@@ -267,15 +254,11 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     );
 }
 
-fn signed_handoff(body: &Value, idempotency_key: Option<&str>) -> salvo::test::RequestBuilder {
+fn signed_handoff(body: &Value) -> salvo::test::RequestBuilder {
     let target = "http://127.0.0.1/_arkret/edge/push/registrations/apply";
     let bytes = serde_json::to_vec(body).unwrap();
-    let (digest, input, signature) =
-        sign_handoff_request([1_u8; 32], target, &bytes, idempotency_key);
-    let mut request = TestClient::post(target);
-    if let Some(key) = idempotency_key {
-        request = request.add_header("Idempotency-Key", key, true);
-    }
+    let (digest, input, signature) = sign_handoff_request([1_u8; 32], target, &bytes);
+    let request = TestClient::post(target);
     request
         .add_header("host", "127.0.0.1", true)
         .add_header("content-digest", digest, true)

@@ -709,7 +709,7 @@ fn test_registration_directory_for_device(
         "device_id": record.device_id.as_str(),
         "authorization_ref": {
             "event_id": "ak:event:ATExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEx",
-            "commit_id": "ak:realm_commit:ATIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy",
+            "commit_id": "ak:stream_commit:ATIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy",
             "stream_ref": {
                 "kind": "realm",
                 "realm_id": "ak:realm:ATMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMz"

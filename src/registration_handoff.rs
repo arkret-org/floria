@@ -74,6 +74,7 @@ struct ExistingRegistration {
     push_target_id: String,
     device_id: String,
     receipt_json: String,
+    revocation_receipt_json: Option<String>,
     successor_registration_id: Option<String>,
 }
 
@@ -127,7 +128,7 @@ impl RegistrationHandoffStore {
                 successor_registration_id TEXT NULL,\
                 stored_at TEXT NOT NULL,\
                 PRIMARY KEY (source_station_id, registration_id)\
-            )",
+            ); ALTER TABLE {table} ADD COLUMN IF NOT EXISTS revocation_receipt_json TEXT",
             table = self.table.as_sql(),
         );
         self.pool.with_client(async |client| {
@@ -361,34 +362,42 @@ impl RegistrationHandoffStore {
                     request.registration_id().as_str(),
                 ).await?;
                 if let Some(existing) = existing {
-                    if existing.request_digest == request_digest.as_str()
-                        && existing.state == request.state().as_str()
-                    {
+                    // A replay returns the original acknowledgement. It never changes
+                    // the live route, even after revocation or replacement.
+                    if existing.request_digest == request_digest.as_str() {
                         let receipt = serde_json::from_str(&existing.receipt_json)
                             .context("invalid durable registration receipt")?;
                         transaction.commit().await?;
                         return Ok(PushRegistrationHandoffResponseBody { receipt });
                     }
                     if !matches!(request, PushRegistrationHandoffRequestBody::Revoked { .. })
-                        || (existing.state != PushRegistrationHandoffState::Active.as_str()
-                            && existing.state != PushRegistrationHandoffState::Revoked.as_str())
                         || existing.push_target_id != request.push_target_id().as_str()
                         || existing.device_id != request.device_id().as_str()
                         || existing.successor_registration_id.is_some()
                     {
                         bail!(ConflictMarker);
                     }
+                    if let Some(saved) = existing.revocation_receipt_json {
+                        let receipt: PushRegistrationInstallationReceipt =
+                            serde_json::from_str(&saved).context("invalid durable revocation receipt")?;
+                        if receipt.request_digest != request_digest {
+                            bail!(ConflictMarker);
+                        }
+                        transaction.commit().await?;
+                        return Ok(PushRegistrationHandoffResponseBody { receipt });
+                    }
+                    // Provider invalidation may already have removed the route.
+                    // Acknowledge the matching terminal command exactly once.
                     let receipt = self.build_receipt(source, request, request_digest.clone())?;
                     let receipt_json = serde_json::to_string(&receipt)?;
                     transaction.execute(
                         &format!(
-                            "UPDATE {table} SET request_digest=$3,state='revoked',route_ciphertext=NULL,receipt_json=$4,stored_at=$5 WHERE source_station_id=$1 AND registration_id=$2",
+                            "UPDATE {table} SET state='revoked',route_ciphertext=NULL,revocation_receipt_json=$3,stored_at=$4 WHERE source_station_id=$1 AND registration_id=$2",
                             table = self.table.as_sql(),
                         ),
                         &[
                             &source.as_str(),
                             &request.registration_id().as_str(),
-                            &request_digest.as_str(),
                             &receipt_json,
                             &arkret_canonical::format_timestamp_canonical(receipt.stored_at),
                         ],
@@ -465,7 +474,7 @@ impl RegistrationHandoffStore {
                         };
                         Some(self.seal_route(source, request.registration_id().as_str(), &route)?)
                     }
-                    PushRegistrationHandoffRequestBody::Revoked { .. } => None,
+                    PushRegistrationHandoffRequestBody::Revoked { .. } => bail!(ConflictMarker),
                 };
                 let receipt = self.build_receipt(source, request, request_digest.clone())?;
                 let receipt_json = serde_json::to_string(&receipt)?;
@@ -631,7 +640,7 @@ async fn load_existing(
     transaction
         .query_opt(
             &format!(
-                "SELECT request_digest,state,push_target_id,device_id,receipt_json,successor_registration_id FROM {table} WHERE source_station_id=$1 AND registration_id=$2 FOR UPDATE"
+                "SELECT request_digest,state,push_target_id,device_id,receipt_json,successor_registration_id,revocation_receipt_json FROM {table} WHERE source_station_id=$1 AND registration_id=$2 FOR UPDATE"
             ),
             &[&source.as_str(), &registration_id],
         ).await?
@@ -643,6 +652,7 @@ async fn load_existing(
                 device_id: row.get(3),
                 receipt_json: row.get(4),
                 successor_registration_id: row.get(5),
+                revocation_receipt_json: row.get(6),
             })
         })
         .transpose()
@@ -891,10 +901,13 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(matches!(
-            store.apply(source.clone(), gateway.clone(), request).await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
+        assert_eq!(
+            store
+                .apply(source.clone(), gateway.clone(), request)
+                .await
+                .unwrap(),
+            first
+        );
 
         let provider_invalid_request: PushRegistrationHandoffRequestBody =
             serde_json::from_value(serde_json::json!({
@@ -1052,12 +1065,13 @@ mod tests {
                 .as_str(),
             "rotated-provider-secret"
         );
-        assert!(matches!(
+        assert_eq!(
             store
                 .apply(source_a.clone(), gateway.clone(), predecessor.clone())
-                .await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
+                .await
+                .unwrap(),
+            receipt_a
+        );
         assert_eq!(
             store
                 .resolve(
