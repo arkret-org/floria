@@ -88,11 +88,9 @@ Logging is controlled by the `RUST_LOG` environment variable (e.g. `RUST_LOG=flo
 http {
   bind_addresses "127.0.0.1"
   port 5000
-  notify_dedup_ttl_seconds 0
-  notify_dedup {
-    backend "memory"
-    key_prefix "floria"
-    // redis_url "redis://127.0.0.1:6379/0"
+  notify_retry_queue {
+    postgres_url "postgres://localhost/floria"
+    encryption_key_file "./queue.key"
   }
   notify_auth {
     bearer_tokens "replace-me"
@@ -144,10 +142,6 @@ http {
 | `bind_addresses` | string[] | `["127.0.0.1"]` | Addresses to bind the HTTP listener; each entry may be a host/IP or an explicit `host:port` |
 | `port` | u16 | `5000` | HTTP listener port |
 | `public_base_url` | URL | `http://127.0.0.1:5000/` | Externally reachable canonical HTTP/JSON base advertised in ServiceDescribe; production mode requires HTTPS |
-| `notify_dedup_ttl_seconds` | u64 | `0` | Dedup TTL for successful `/notify` request bodies; `0` disables dedup entirely |
-| `notify_dedup.backend` | string | `"memory"` | Dedup backend: `"memory"` or `"redis"` |
-| `notify_dedup.redis_url` | string | — | Redis connection URL when `notify_dedup.backend=redis` |
-| `notify_dedup.key_prefix` | string | `"floria"` | Prefix used for dedup keys in Redis |
 | `notify_auth.bearer_tokens` | string/string[] | — | Allowed bearer service tokens for non-production `/notify`; rejected when `production_mode=true` |
 | `notify_auth.bearer_token_hashes` | string/string[] | — | SHA-256 bearer token digests, optionally prefixed with `sha256:` |
 | `notify_auth.trusted_service_ids` | string/string[] | — | Allowlisted origin service core IDs for `/notify` |
@@ -172,7 +166,7 @@ http {
 | `notify_rate_limits.per_push_key_hash` | u64 | — | Max `/notify` requests per push token hash per window |
 | `notify_rate_limits.per_endpoint` | u64 | — | Max `/notify` requests per HTTP endpoint path per window |
 
-`push_hint` is a body-free wakeup hint. floria treats push delivery as a derived wakeup surface, not canonical truth for events or unread state. When plaintext metadata permission is absent, `sender_actor_display_name`, `strand_name`, `space_name`, `sender`, `target_did`, and nested `did:` literals in notification/default payload content are rejected. Notify requests use the current `push_target_id`, `wakeup_kind`, `timing_profile_hint`, and `push_key` field names; unknown notification fields are rejected by the wire model. The `memory` dedup backend is single-instance only; use Redis-backed dedup for multi-instance deployment.
+`push_hint` is a body-free wakeup hint. floria treats push delivery as a derived wakeup surface, not canonical truth for events or unread state. When plaintext metadata permission is absent, `sender_actor_display_name`, `strand_name`, `space_name`, `sender`, `target_did`, and nested `did:` literals in notification/default payload content are rejected. Notify requests use the current `push_target_id`, `wakeup_kind`, `timing_profile_hint`, and `push_key` field names; unknown notification fields are rejected by the wire model. All replicas must share a PostgreSQL database and queue key. Configure `http.notify_retry_queue.postgres_url` and `encryption_key_file` or use the registration handoff database and a key derived from its secret. Drain pending jobs before rotating keys. Receipts stay for at least 24 hours. Replay the original key and body after a 503. Provider delivery can repeat if acknowledgement is interrupted.
 
 Production `/notify` profile example:
 
@@ -180,11 +174,9 @@ Production `/notify` profile example:
 http {
   bind_addresses "0.0.0.0"
   port 5000
-  notify_dedup_ttl_seconds 60
-  notify_dedup {
-    backend "redis"
-    redis_url "redis://redis.internal:6379/0"
-    key_prefix "floria-prod"
+  notify_retry_queue {
+    postgres_url "postgres://localhost/floria"
+    encryption_key_file "./queue.key"
   }
   notify_auth {
     gateway_service_did "did:web:push.example.com"
@@ -215,7 +207,7 @@ http {
 }
 ```
 
-In production, keep `/_arkret/edge/push/notify` behind service-to-service auth, rotate bearer fallback secrets, use HTTP Message Signatures for named service principals, and pair the gateway DID with `/ready` health checks plus Redis-backed dedup for multi-instance deployments.
+In production, keep `/_arkret/edge/push/notify` behind service-to-service auth, rotate bearer fallback secrets, use HTTP Message Signatures for named service principals, and pair the gateway DID with `/ready` health checks plus shared PostgreSQL receipts for multi-instance deployments.
 
 > **Production-mode requirement (P5)**: do not configure plaintext
 > `bearer_tokens` in production. With `production_mode=true`, floria

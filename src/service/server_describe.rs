@@ -78,13 +78,9 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
     let auth = &state.notify_auth;
 
     let dedup_backend = state
-        .notify_deduplicator
+        .notify_retry_queue
         .as_ref()
         .map(|deduplicator| deduplicator.backend_name());
-    let dedup_ttl_seconds = state
-        .notify_deduplicator
-        .as_ref()
-        .map(|deduplicator| deduplicator.ttl().as_secs());
     let rate_limit_window_seconds = state
         .notify_rate_limiter
         .as_ref()
@@ -130,8 +126,8 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
     if let Some(backend) = dedup_backend {
         limits.insert("x_floria_dedup_backend".to_owned(), json!(backend));
     }
-    if let Some(ttl) = dedup_ttl_seconds {
-        limits.insert("x_floria_dedup_ttl_seconds".to_owned(), json!(ttl));
+    if dedup_backend.is_some() {
+        limits.insert("x_floria_dedup_ttl_seconds".to_owned(), json!(86400));
     }
     limits.insert(
         "x_floria_rate_limit_window_seconds".to_owned(),

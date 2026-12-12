@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use salvo::test::ResponseExt;
 
@@ -54,6 +53,7 @@ async fn notify_rate_limit_returns_conserved_outcome_with_retry_after() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .add_header(
             SOURCE_SERVICE_ID_HEADER,
             "ak:did_core:web:sync.example.com",
@@ -90,6 +90,7 @@ async fn notify_rate_limit_can_apply_per_app_id() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -118,6 +119,7 @@ async fn notify_rate_limit_can_apply_per_provider() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -146,6 +148,7 @@ async fn notify_rate_limit_can_apply_per_push_key_hash() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .json(&payload(vec![device("com.example.app", "same-push-key")]))
         .send(&service)
         .await;
@@ -174,6 +177,7 @@ async fn notify_rate_limit_can_apply_per_endpoint() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -184,16 +188,13 @@ async fn notify_rate_limit_can_apply_per_endpoint() {
 async fn dedup_replay_bypasses_rate_limit() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup_and_rate_limits(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-        {
+    let service =
+        test_service_with_rate_limits(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)], {
             let mut config = NotifyRateLimitConfig::default();
             config.window_seconds = 60;
             config.per_origin_service = Some(1);
             config
-        },
-    );
+        });
     let request_body = payload(vec![device("com.example.app", "cached")]);
 
     for _ in 0..2 {
@@ -210,5 +211,5 @@ async fn dedup_replay_bypasses_rate_limit() {
         assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     }
 
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

@@ -28,9 +28,7 @@
 #    service-account JSON, VAPID PEM, etc.), place them next to floria.kdl
 #    and mount the directory as shown in the volume below.
 #
-# 4. For multi-instance deployments, set `http.notify_dedup.backend "redis"`
-#    and `http.notify_dedup.redis_url "redis://redis:6379/0"` in floria.kdl,
-#    then uncomment the Redis service below.
+# 4. Configure the same notify_retry_queue.postgres_url and encryption key on each replica.
 #
 # 5. Adjust environment variables as needed:
 #      - FLORIA_CONF : path to the config file inside the container

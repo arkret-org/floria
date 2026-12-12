@@ -70,7 +70,7 @@ correlation identifiers into provider payload fields.
 ## Retry And Idempotency
 
 Use a stable idempotency key for every logical notification. On success, floria
-caches the response for `http.notify_dedup_ttl_seconds` when dedup is enabled.
+commits the receipt and device jobs together and retains the receipt for at least 24 hours.
 Retries with the same body return the cached response. Reusing the same key with
 a different body returns `duplicate_conflict`.
 

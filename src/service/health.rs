@@ -124,7 +124,7 @@ pub(super) async fn ready(depot: &mut Depot, res: &mut Response) {
 }
 
 fn ready_response(state: &AppState, res: &mut Response) {
-    if let Some(deduplicator) = state.notify_deduplicator.as_ref()
+    if let Some(deduplicator) = state.notify_retry_queue.as_ref()
         && let Err(error) = deduplicator.ready()
     {
         tracing::warn!(error = %error, "readiness check failed");
@@ -162,22 +162,6 @@ fn readyz_response(state: &AppState, res: &mut Response) {
     let provider_registry_ok = !provider_names.is_empty();
     let mut dependency_checks = Vec::new();
     let mut dependencies_ok = true;
-
-    let (check, ok) = match state.notify_deduplicator.as_ref() {
-        Some(deduplicator) => {
-            if let Some(size) = deduplicator.delivered_devices_len() {
-                crate::metrics::set_device_dedup_cache_size(size as i64);
-            }
-            dependency_check(
-                "notify_dedup",
-                deduplicator.backend_name(),
-                deduplicator.ready(),
-            )
-        }
-        None => disabled_dependency_check("notify_dedup"),
-    };
-    dependencies_ok &= ok;
-    dependency_checks.push(check);
 
     let (check, ok) = match state.notify_nonce_store.as_ref() {
         Some(nonce_store) => dependency_check(

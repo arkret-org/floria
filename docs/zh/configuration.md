@@ -70,11 +70,9 @@ log {
 http {
   bind_addresses "127.0.0.1"
   port 5000
-  notify_dedup_ttl_seconds 0
-  notify_dedup {
-    backend "memory"
-    key_prefix "floria"
-    // redis_url "redis://127.0.0.1:6379/0"
+  notify_retry_queue {
+    postgres_url "postgres://localhost/floria"
+    encryption_key_file "./queue.key"
   }
   notify_auth {
     bearer_tokens "replace-me"
@@ -125,10 +123,6 @@ http {
 | `bind_addresses` | string[] | `["127.0.0.1"]` | HTTP 监听地址；每项既可以只写 host/IP，也可以直接写 `host:port` |
 | `port` | u16 | `5000` | HTTP 监听端口 |
 | `public_base_url` | URL | `http://127.0.0.1:5000/` | ServiceDescribe 广告的外部可达 canonical HTTP/JSON base；生产模式必须使用 HTTPS |
-| `notify_dedup_ttl_seconds` | u64 | `0` | 成功 `/notify` 请求体的去重 TTL；`0` 表示完全关闭去重 |
-| `notify_dedup.backend` | string | `"memory"` | 去重后端：`"memory"` 或 `"redis"` |
-| `notify_dedup.redis_url` | string | — | 当 `notify_dedup.backend=redis` 时使用的 Redis 连接 URL |
-| `notify_dedup.key_prefix` | string | `"floria"` | Redis 去重键前缀 |
 | `notify_auth.bearer_tokens` | string/string[] | — | 非生产 `/notify` 允许的 bearer service token；`production_mode=true` 时会被拒绝 |
 | `notify_auth.bearer_token_hashes` | string/string[] | — | bearer token 的 SHA-256 摘要，可带 `sha256:` 前缀 |
 | `notify_auth.trusted_service_ids` | string/string[] | — | `/notify` 允许调用的 origin service core ID 列表 |
@@ -153,7 +147,7 @@ http {
 | `notify_rate_limits.per_push_key_hash` | u64 | — | 每个 push token hash 在单窗口内允许的 `/notify` 次数 |
 | `notify_rate_limits.per_endpoint` | u64 | — | 每个 HTTP endpoint path 在单窗口内允许的 `/notify` 次数 |
 
-`push_hint` 必须是 body-free 的唤醒提示。floria 只负责派生唤醒，不是事件或未读状态的 canonical truth。未获得 plaintext metadata 权限时，`sender_actor_display_name`、`strand_name`、`space_name`、`sender`、`target_did`，以及 notification/default payload 内容里嵌套的 `did:` 字面量都会被拒绝。notify 请求使用当前 `push_target_id`、`wakeup_kind`、`timing_profile_hint` 和 `push_key` 字段；未知 notification 字段会被 wire model 拒绝。`memory` 去重后端只适用于单实例，多实例部署请使用 Redis 去重。
+`push_hint` 必须是 body-free 的唤醒提示。floria 只负责派生唤醒，不是事件或未读状态的 canonical truth。未获得 plaintext metadata 权限时，`sender_actor_display_name`、`strand_name`、`space_name`、`sender`、`target_did`，以及 notification/default payload 内容里嵌套的 `did:` 字面量都会被拒绝。notify 请求使用当前 `push_target_id`、`wakeup_kind`、`timing_profile_hint` 和 `push_key` 字段；未知 notification 字段会被 wire model 拒绝。所有副本须共用同一套 Floria PostgreSQL 数据库和队列密钥。启动时需配置 `http.notify_retry_queue.postgres_url` 和 `encryption_key_file`，也可使用注册交接库和由其加密密钥派生的队列密钥。轮换密钥前应排空任务。回执至少保留 24 小时，503 表示结果未知，应以原键原体重放。在厂商接收后、本地确认前中断可能重复派发。
 
 生产环境 `/notify` 配置示例：
 
@@ -161,11 +155,9 @@ http {
 http {
   bind_addresses "0.0.0.0"
   port 5000
-  notify_dedup_ttl_seconds 60
-  notify_dedup {
-    backend "redis"
-    redis_url "redis://redis.internal:6379/0"
-    key_prefix "floria-prod"
+  notify_retry_queue {
+    postgres_url "postgres://localhost/floria"
+    encryption_key_file "./queue.key"
   }
   notify_auth {
     gateway_service_did "did:web:push.example.com"
@@ -196,7 +188,7 @@ http {
 }
 ```
 
-生产部署时，应让 `/_arkret/edge/push/notify` 始终处于 service-to-service 鉴权之后，定期轮换 bearer 回退 secret，对命名 service principal 启用 HTTP Message Signature，并结合 `/ready` 健康检查和 Redis 去重支撑多实例部署。
+生产部署时，应让 `/_arkret/edge/push/notify` 始终处于 service-to-service 鉴权之后，定期轮换 bearer 回退 secret，对命名 service principal 启用 HTTP Message Signature，并结合 `/ready` 健康检查和 PostgreSQL 共享回执支撑多实例部署。
 
 > **生产模式要求（P5）**：生产环境不要配置明文
 > `bearer_tokens`。开启 `production_mode=true` 后，floria 会在配置校验阶段拒绝

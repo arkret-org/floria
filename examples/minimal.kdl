@@ -1,7 +1,10 @@
 http {
   bind_addresses "127.0.0.1"
   port 5000
-  notify_dedup_ttl_seconds 0
+  notify_retry_queue {
+    postgres_url "postgres://localhost/floria"
+    encryption_key_file "./queue.key"
+  }
 }
 
 apps {

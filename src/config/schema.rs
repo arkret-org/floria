@@ -77,16 +77,6 @@ fn http_schema() -> Value {
                 "default": "http://127.0.0.1:5000/",
                 "description": "Externally reachable canonical HTTP/JSON base URL advertised by ServiceDescribe; production mode requires https."
             },
-            "notify_dedup_ttl_seconds": {"type": "integer", "minimum": 0, "default": 0},
-            "notify_dedup": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "backend": {"type": "string", "enum": ["memory", "redis"], "default": "memory"},
-                    "redis_url": {"type": ["string", "null"]},
-                    "key_prefix": {"type": "string", "default": "floria"}
-                }
-            },
             "notify_auth": notify_auth_schema(),
             "registration_handoff": {
                 "type": "object",
@@ -123,12 +113,9 @@ fn http_schema() -> Value {
             "notify_retry_queue": {
                 "type": "object",
                 "additionalProperties": false,
-                "description": "Retry / dead-letter queue for transient pushkin failures.",
+                "description": "Durable notify receipts and leased device jobs.",
                 "properties": {
-                    "enabled": {"type": "boolean", "default": false},
-                    "backend": {"type": "string", "enum": ["memory", "redis"], "default": "memory"},
-                    "redis_url": {"type": ["string", "null"]},
-                    "key_prefix": {"type": "string", "default": "floria"},
+                    "postgres_url": {"type": ["string", "null"]},
                     "max_attempt_count": {"type": "integer", "minimum": 1, "default": 5},
                     "default_backoff_seconds": {"type": "integer", "minimum": 1, "default": 30},
                     "max_backoff_seconds": {"type": "integer", "minimum": 1, "default": 900},
@@ -137,16 +124,7 @@ fn http_schema() -> Value {
                     "batch_item_count": {"type": "integer", "minimum": 1, "default": 32},
                     "encryption_key": {"type": "string", "default": ""},
                     "encryption_key_file": {"type": ["string", "null"]},
-                    "grace_period_secs": {"type": "integer", "minimum": 1, "default": 30},
-                    "deadletter_pg_url": {
-                        "type": ["string", "null"],
-                        "description": "Optional PostgreSQL URL for the dead-letter overlay. When set, every dead-lettered envelope is also persisted to `deadletter_pg_table` so it survives a process restart."
-                    },
-                    "deadletter_pg_table": {
-                        "type": "string",
-                        "default": "floria_retry_dead_letter",
-                        "description": "Table the deadletter overlay writes into. Must be `table` or `schema.table` with simple SQL identifiers."
-                    }
+                    "grace_period_secs": {"type": "integer", "minimum": 1, "default": 30}
                 }
             }
         }

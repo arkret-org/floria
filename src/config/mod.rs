@@ -41,7 +41,7 @@ pub use audit_storage::AuditConfig;
 pub use http::{HttpConfig, InternalAuthConfig};
 #[cfg(test)]
 use kdl::parse_kdl_to_json;
-pub use notify::{NotifyDedupConfig, NotifyRateLimitConfig, NotifyRetryQueueConfig};
+pub use notify::{NotifyRateLimitConfig, NotifyRetryQueueConfig};
 pub use notify_auth::{
     NotifyAuthConfig, NotifyNonceStoreConfig, NotifyServicePrincipalConfig,
     is_plaintext_eligible_service_kind,

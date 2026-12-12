@@ -10,7 +10,7 @@ use salvo::prelude::*;
 use serde::Serialize;
 
 use crate::metrics as app_metrics;
-use crate::models::{DeliveryReceipt, NotificationExt};
+use crate::models::NotificationExt;
 
 /// Maximum number of distinct Realm identifiers included in delivery metrics.
 const REALM_LABEL_LIMIT: usize = 5_000;
@@ -67,45 +67,15 @@ fn record_realm_and_check_guard(realm_id: &str) -> bool {
     )
 }
 
-pub(super) fn record_delivery_receipt_outcomes(
-    delivery_receipts: &[DeliveryReceipt],
-    accepted: usize,
-    rejected: usize,
-) {
-    let retryable = delivery_receipts
-        .iter()
-        .filter(|receipt| receipt.status.as_deref() == Some("retryable"))
-        .count();
-    let failed = delivery_receipts
-        .iter()
-        .filter(|receipt| receipt.status.as_deref() == Some("failed"))
-        .count();
-    app_metrics::notify_delivery_outcomes(accepted, rejected, retryable, failed);
-
-    let mut per_provider: std::collections::HashMap<(String, &'static str), usize> =
-        std::collections::HashMap::new();
-    for receipt in delivery_receipts {
-        let Some(status) = receipt.status.as_deref() else {
-            continue;
-        };
-        let outcome = canonical_outcome(status);
-        let Some(provider) = receipt.provider.as_deref() else {
-            continue;
-        };
-        *per_provider
-            .entry((provider.to_owned(), outcome))
-            .or_default() += 1;
-    }
-    for ((provider, outcome), count) in per_provider {
-        app_metrics::notify_delivery_outcome_by_provider(&provider, outcome, count);
-    }
-}
-
-/// Opaque routes are aggregated without emitting a private routing token.
-pub(super) fn record_notify_delivery_by_scope(
+pub(crate) fn record_delivery(
     notification: &PushNotificationEnvelope,
-    delivery_receipts: &[DeliveryReceipt],
+    provider: &str,
+    outcome: &str,
 ) {
+    app_metrics::notify_delivery_outcome_by_provider(provider, outcome, 1);
+    if outcome != "accepted" {
+        return;
+    }
     let (scope_kind, scope_id) = if notification.scope_route_token().is_some() {
         ("scope", None)
     } else {
@@ -117,33 +87,7 @@ pub(super) fn record_notify_delivery_by_scope(
         )
     };
 
-    let mut per_provider: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    for receipt in delivery_receipts {
-        let Some(provider) = receipt.provider.as_deref() else {
-            continue;
-        };
-        if receipt.status.as_deref() != Some("accepted")
-            && receipt.status.as_deref() != Some("accepted_cached")
-        {
-            continue;
-        }
-        *per_provider.entry(provider.to_owned()).or_default() += 1;
-    }
-    for (provider, count) in per_provider {
-        app_metrics::notify_delivery_by_scope(&provider, scope_kind, scope_id, count);
-    }
-}
-
-fn canonical_outcome(status: &str) -> &'static str {
-    match status {
-        "accepted" => "accepted",
-        "accepted_cached" => "accepted_cached",
-        "rejected" => "rejected",
-        "retryable" => "retryable",
-        "failed" => "failed",
-        _ => "other",
-    }
+    app_metrics::notify_delivery_by_scope(provider, scope_kind, scope_id, 1);
 }
 
 pub(super) fn render_problem(

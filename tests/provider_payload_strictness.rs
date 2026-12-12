@@ -352,7 +352,7 @@ impl Pushkin for AcceptPushkin {
     }
 }
 
-fn blind_profile_service() -> salvo::Service {
+async fn blind_profile_service() -> salvo::Service {
     // Authenticated principal scoped to the BLIND profile: gives bearer
     // credentials and a delegated service_kind that is NOT in the
     // plaintext-eligible kind list. allow_plaintext_metadata must
@@ -373,15 +373,25 @@ fn blind_profile_service() -> salvo::Service {
     )]));
     let mut state = AppState::new(Arc::new(registry));
     state.notify_auth = auth;
+    state.notify_retry_queue = Some(Arc::new(
+        floria::retry_queue::RetryQueue::postgres(
+            Default::default(),
+            std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap(),
+            uuid::Uuid::new_v4().to_string(),
+            floria::retry_queue::RetryQueueCipher::new(b"test"),
+        )
+        .await
+        .unwrap(),
+    ));
     state.registrations = Arc::new(test_registration_directory());
     salvo::Service::new(build_router(Arc::new(state)))
 }
 
-fn visible_profile_service() -> salvo::Service {
-    visible_profile_service_for_device(true)
+async fn visible_profile_service() -> salvo::Service {
+    visible_profile_service_for_device(true).await
 }
 
-fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
+async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
     // Authenticated principal scoped to the VISIBLE profile: explicitly
     // a plaintext-eligible service_kind (`station`) AND
     // allow_plaintext_metadata is set, so the visible-notification
@@ -401,6 +411,16 @@ fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
     )]));
     let mut state = AppState::new(Arc::new(registry));
     state.notify_auth = auth;
+    state.notify_retry_queue = Some(Arc::new(
+        floria::retry_queue::RetryQueue::postgres(
+            Default::default(),
+            std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap(),
+            uuid::Uuid::new_v4().to_string(),
+            floria::retry_queue::RetryQueueCipher::new(b"test"),
+        )
+        .await
+        .unwrap(),
+    ));
     state.registrations = Arc::new(test_registration_directory_for_device(opt_in));
     salvo::Service::new(build_router(Arc::new(state)))
 }
@@ -431,7 +451,7 @@ fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> V
 
 #[tokio::test]
 async fn notify_blind_profile_rejects_plaintext_sender_actor_display_name() {
-    let service = blind_profile_service();
+    let service = blind_profile_service().await;
     let body = blind_payload(
         json!({"sender_actor_display_name": "Major Tom"})
             .as_object()
@@ -474,7 +494,7 @@ async fn notify_blind_profile_rejects_plaintext_sender_actor_display_name() {
 
 #[tokio::test]
 async fn notify_blind_profile_rejects_plaintext_content_body() {
-    let service = blind_profile_service();
+    let service = blind_profile_service().await;
     let body = blind_payload(
         json!({"content": {"body": "secret message"}})
             .as_object()
@@ -513,7 +533,7 @@ async fn notify_blind_profile_rejects_plaintext_content_body() {
 
 #[tokio::test]
 async fn notify_visible_profile_accepts_plaintext_metadata() {
-    let service = visible_profile_service();
+    let service = visible_profile_service().await;
     let body = blind_payload(
         json!({
             "strand_title": "Mission Control",
@@ -552,7 +572,7 @@ async fn notify_visible_profile_accepts_plaintext_metadata() {
 
 #[tokio::test]
 async fn notify_visible_profile_requires_device_visible_opt_in() {
-    let service = visible_profile_service_for_device(false);
+    let service = visible_profile_service_for_device(false).await;
     let mut body = blind_payload(
         json!({
             "strand_title": "Mission Control",
@@ -596,7 +616,7 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
 
 #[tokio::test]
 async fn notify_visible_profile_rejects_product_private_content_body() {
-    let service = visible_profile_service();
+    let service = visible_profile_service().await;
     let body = blind_payload(
         json!({
             "strand_title": "Mission Control",
@@ -639,7 +659,7 @@ async fn notify_visible_profile_rejects_product_private_content_body() {
 
 #[tokio::test]
 async fn notify_blind_profile_accepts_pure_blind_payload() {
-    let service = blind_profile_service();
+    let service = blind_profile_service().await;
     let body = blind_payload(serde_json::Map::new());
 
     let response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")

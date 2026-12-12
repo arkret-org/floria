@@ -55,6 +55,9 @@ fn test_service_with_principal(
     notify_auth.service_principals =
         HashMap::from([("ak:did_core:web:sync.example.com".to_owned(), principal)]);
     state.notify_auth = notify_auth;
+    state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
+        Default::default(),
+    )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     crate::registrations::test_support::device("com.example.app", "accept", &device_id);
     state.notify_nonce_store = Some(Arc::new(NonceStore::memory(Duration::from_secs(300))));

@@ -94,7 +94,7 @@ pub(super) async fn require_internal_auth(
 
 /// `GET /_floria/admin/push/status/{idempotency_key}` — returns a lightweight
 /// snapshot of an outstanding or recently completed notify request.
-/// Backed by the dedup cache; returns 404 when nothing is known.
+/// Backed by the durable receipt store; returns 404 when nothing is known.
 #[handler]
 pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let started = Instant::now();
@@ -129,12 +129,12 @@ pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut 
         );
         return;
     };
-    let Some(deduplicator) = state.notify_deduplicator.as_ref() else {
+    let Some(deduplicator) = state.notify_retry_queue.as_ref() else {
         finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
             arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
-            "notify deduplication cache is disabled; status lookup unavailable",
+            "notify receipt store is disabled; status lookup unavailable",
             None,
             None,
             started,
@@ -142,9 +142,23 @@ pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut 
         return;
     };
     let hashed_key = crate::service::notify::idempotency_cache_key(&key);
-    match deduplicator.status_for_async(&hashed_key).await {
-        Some(status) => finish_json(res, StatusCode::OK, status, started),
-        None => finish_error(
+    match deduplicator.status(hashed_key.clone()).await {
+        Ok(Some(status)) => finish_json(
+            res,
+            StatusCode::OK,
+            serde_json::json!({"idempotency_key":hashed_key,"status":"completed","request_id":status.request_id}),
+            started,
+        ),
+        Err(_) => finish_error(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            "receipt lookup failed",
+            None,
+            None,
+            started,
+        ),
+        Ok(None) => finish_error(
             res,
             StatusCode::NOT_FOUND,
             arkret_wire::error_codes::ErrorCode::NOT_FOUND,
@@ -165,7 +179,7 @@ const DEAD_LETTER_SNAPSHOT_MAX_LIMIT: usize = 1000;
 /// `GET /_floria/admin/push/dead-letters?limit=N` — operator snapshot of
 /// the push retry dead-letter ring (newest first), for inspecting
 /// exhausted-retry envelopes and extracting them for manual replay.
-/// Backed by [`crate::retry_queue::RetryQueue::dead_letter_snapshot`];
+/// Backed by [`crate::retry_queue::RetryQueue::dead_letter_snapshot_async`];
 /// returns 503 when the notify retry queue is disabled.
 ///
 /// Every envelope is serialized to JSON and passed through
@@ -222,17 +236,22 @@ pub(super) async fn push_dead_letters(req: &mut Request, depot: &mut Depot, res:
         );
         return;
     };
-    let envelopes = queue.dead_letter_snapshot_async(limit).await;
+    let Ok(envelopes) = queue.dead_letter_snapshot_async(limit).await else {
+        finish_error(
+            res,
+            StatusCode::SERVICE_UNAVAILABLE,
+            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            "dead letter lookup failed",
+            None,
+            None,
+            started,
+        );
+        return;
+    };
     let mut dead_letters = Vec::with_capacity(envelopes.len());
     for envelope in &envelopes {
-        let mut value = match serde_json::to_value(envelope) {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(error = %error, request_id = %envelope.request_id, "failed to serialize dead-letter envelope; skipping");
-                continue;
-            }
-        };
-        crate::sanitize::strip_egress_only_keys(&mut value);
+        let value = serde_json::json!({"request_id":envelope.request_id,"pushkin":envelope.pushkin,
+            "attempts":envelope.attempts,"last_error":envelope.last_error,"retry_at_unix_ms":envelope.retry_at_unix_ms});
         dead_letters.push(value);
     }
     finish_json(

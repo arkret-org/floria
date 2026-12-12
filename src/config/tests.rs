@@ -11,8 +11,6 @@ apps: {}
 
     assert_eq!(config.http.port, 5000);
     assert_eq!(config.http.bind_addresses, vec!["127.0.0.1"]);
-    assert_eq!(config.http.notify_dedup_ttl_seconds, 0);
-    assert_eq!(config.http.notify_dedup.backend_kind(), "memory");
     assert_eq!(config.audit.backend_kind(), "disabled");
     assert!(!config.http.notify_rate_limits.enabled());
     assert!(!config.http.internal_auth.enabled());
@@ -73,8 +71,6 @@ fn keeps_explicit_http_ports() {
         port: 5000,
         bind_addresses: vec!["127.0.0.1:7000".to_owned(), "example.com:7100".to_owned()],
         public_base_url: "http://127.0.0.1:5000/".to_owned(),
-        notify_dedup_ttl_seconds: 0,
-        notify_dedup: NotifyDedupConfig::default(),
         notify_auth: NotifyAuthConfig::default(),
         registration_handoff: RegistrationHandoffConfig::default(),
         registration_sources: Default::default(),
@@ -97,8 +93,6 @@ fn supports_bracketed_ipv6_without_explicit_port() {
         port: 5000,
         bind_addresses: vec!["[::1]".to_owned()],
         public_base_url: "http://127.0.0.1:5000/".to_owned(),
-        notify_dedup_ttl_seconds: 0,
-        notify_dedup: NotifyDedupConfig::default(),
         notify_auth: NotifyAuthConfig::default(),
         registration_handoff: RegistrationHandoffConfig::default(),
         registration_sources: Default::default(),
@@ -135,7 +129,6 @@ apps {
     let config: Config = serde_json::from_value(json_value).unwrap();
     assert_eq!(config.http.port, 8080);
     assert_eq!(config.http.bind_addresses, vec!["0.0.0.0"]);
-    assert_eq!(config.http.notify_dedup_ttl_seconds, 0);
     assert_eq!(config.http.notify_rate_limits.window_seconds, 30);
     assert_eq!(config.http.notify_rate_limits.per_origin_service, Some(10));
     assert_eq!(config.http.notify_rate_limits.per_app_id, Some(20));
@@ -213,28 +206,8 @@ fn kdl_defaults_for_missing_sections() {
     let config: Config = serde_json::from_value(json_value).unwrap();
     assert_eq!(config.http.port, 5000);
     assert_eq!(config.http.bind_addresses, vec!["127.0.0.1"]);
-    assert_eq!(config.http.notify_dedup_ttl_seconds, 0);
     assert!(!config.http.notify_rate_limits.enabled());
     assert!(!config.metrics.prometheus.enabled);
-}
-
-#[test]
-fn validate_rejects_unknown_notify_dedup_backend() {
-    let mut config = Config::default();
-    config.http.notify_dedup.backend = "sqlite".to_owned();
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("http.notify_dedup.backend must be one of"));
-}
-
-#[test]
-fn validate_requires_redis_url_for_redis_notify_dedup_backend() {
-    let mut config = Config::default();
-    config.http.notify_dedup_ttl_seconds = 60;
-    config.http.notify_dedup.backend = "redis".to_owned();
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("http.notify_dedup.redis_url is required"));
 }
 
 #[test]
@@ -465,10 +438,6 @@ http:
   port: 8080
   bind_addresses:
     - "0.0.0.0"
-  notify_dedup_ttl_seconds: 30
-  notify_dedup:
-    backend: memory
-    key_prefix: floria
   notify_rate_limits:
     window_seconds: 30
     per_origin_service: 10
@@ -491,11 +460,6 @@ apps:
 http {
     port 8080
     bind_addresses "0.0.0.0"
-    notify_dedup_ttl_seconds 30
-    notify_dedup {
-        backend "memory"
-        key_prefix "floria"
-    }
     notify_rate_limits {
         window_seconds 30
         per_origin_service 10

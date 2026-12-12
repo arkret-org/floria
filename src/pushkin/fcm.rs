@@ -524,7 +524,6 @@ mod tests {
     use arkret_models_integration::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
-    use crate::pushkin::DispatchTarget;
 
     fn pushkin() -> FcmPushkin {
         crate::ensure_rustls_crypto_provider();
@@ -603,28 +602,6 @@ mod tests {
                 "forbidden field `{forbidden}` should have been stripped, got: {payload:?}"
             );
         }
-    }
-
-    #[test]
-    fn dispatch_targets_include_only_the_current_device() {
-        let pushkin = pushkin();
-        let primary = device();
-        let secondary = crate::pushkin::test_fixtures::device("com.example.fcm", "spqr2");
-        let mut notification = notification();
-        notification.devices = vec![primary.clone(), secondary]
-            .into_iter()
-            .map(|record| arkret_models_integration::PushDeviceRoute {
-                device_id: record.device_id,
-            })
-            .collect();
-
-        assert_eq!(
-            pushkin.dispatch_targets(&notification, &primary),
-            vec![DispatchTarget {
-                app_id: "com.example.fcm".to_owned(),
-                push_key: arkret_models_integration::PushKey::new("spqr").unwrap(),
-            }]
-        );
     }
 
     #[test]

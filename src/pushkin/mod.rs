@@ -18,9 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, anyhow, bail};
-use arkret_models_integration::{
-    PushCounts, PushKey, PushNotificationEnvelope, PushRegistrationRecord,
-};
+use arkret_models_integration::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use globset::{Glob, GlobMatcher};
 use prometheus::register_int_counter_vec;
@@ -28,7 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
-use crate::models::{DeviceExt, NotificationContext, NotificationExt};
+use crate::models::{NotificationContext, NotificationExt};
 
 static INFLIGHT_LIMIT_DROP: LazyLock<prometheus::IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
@@ -52,29 +50,10 @@ pub use xiaomi::XiaomiPushkin;
 pub const DEFAULT_INFLIGHT_REQUEST_LIMIT: usize = 512;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 20;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DispatchTarget {
-    pub push_key: PushKey,
-    pub app_id: String,
-}
-
 #[async_trait]
 pub trait Pushkin: Send + Sync {
     fn name(&self) -> &str;
     fn handles_app_id(&self, app_id: &str) -> bool;
-    fn dispatch_targets(
-        &self,
-        _notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
-    ) -> Vec<DispatchTarget> {
-        let Some(app_id) = device.app_id() else {
-            return Vec::new();
-        };
-        vec![DispatchTarget {
-            app_id: app_id.to_owned(),
-            push_key: device.push_key.clone(),
-        }]
-    }
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,

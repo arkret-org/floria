@@ -1,28 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use super::*;
-
-#[tokio::test]
-async fn rejected_devices_are_reported() {
-    let service = test_service(vec![(
-        "com.example.app",
-        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Reject)),
-    )]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&payload(vec![device("com.example.app", "reject")]))
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    assert_notify_ok(
-        &mut response,
-        vec![rejected(Some("com.example.app"), "reject")],
-    )
-    .await;
-}
 
 #[tokio::test]
 async fn ambiguous_app_ids_are_rejected() {
@@ -51,87 +30,39 @@ async fn ambiguous_app_ids_are_rejected() {
 }
 
 #[tokio::test]
-async fn remote_provider_errors_are_not_reported_as_accepted() {
-    let service = test_service(vec![(
-        "com.example.app",
-        Arc::new(TestPushkin::new(
-            "com.example.app",
-            TestBehavior::RemoteError,
-        )),
-    )]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&payload(vec![device("com.example.app", "remote")]))
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
-        .await
-        .unwrap();
-    assert_eq!(
-        body.outcomes[0].gateway_status,
-        arkret_models_integration::PushNotifyGatewayStatus::Rejected
-    );
-    assert_eq!(
-        body.outcomes[0].reason_code,
-        Some(arkret_models_integration::PushNotifyReasonCode::PushGatewayUnreachable)
-    );
+async fn takeover_is_independent_of_provider_outcome() {
+    for behavior in [
+        TestBehavior::Reject,
+        TestBehavior::RemoteError,
+        TestBehavior::TemporaryError,
+        TestBehavior::InternalError,
+    ] {
+        let pushkin = Arc::new(TestPushkin::new("com.example.app", behavior));
+        let service = test_service(vec![("com.example.app", pushkin.clone())]);
+        let mut response =
+            authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+                .json(&payload(vec![device("com.example.app", "device")]))
+                .send(&service)
+                .await;
+        assert_eq!(response.status_code.unwrap(), StatusCode::OK);
+        assert_notify_ok(&mut response, vec![]).await;
+        assert_eq!(pushkin.calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]
-async fn internal_gateway_errors_return_caller_retryable_outcome() {
-    let service = test_service(vec![(
-        "com.example.app",
-        Arc::new(TestPushkin::new(
-            "com.example.app",
-            TestBehavior::InternalError,
-        )),
-    )]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&payload(vec![device("com.example.app", "boom")]))
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    assert_notify_ok(
-        &mut response,
-        vec![rejected(Some("com.example.app"), "boom")],
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn temporary_errors_without_durable_retry_return_per_device_backoff() {
-    let service = test_service(vec![(
-        "com.example.app",
-        Arc::new(TestPushkin::new(
-            "com.example.app",
-            TestBehavior::TemporaryError,
-        )),
-    )]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+async fn unavailable_queue_never_acknowledges() {
+    let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::new())));
+    state.notify_auth = notify_auth_config();
+    let service = Service::new(build_router(Arc::new(state)));
+    let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&payload(vec![device("com.example.app", "retry")]))
         .send(&service)
         .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
-        .await
-        .unwrap();
     assert_eq!(
-        body.outcomes[0].gateway_status,
-        arkret_models_integration::PushNotifyGatewayStatus::Rejected
+        response.status_code.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE
     );
-    assert_eq!(
-        body.outcomes[0].reason_code,
-        Some(arkret_models_integration::PushNotifyReasonCode::PushGatewayUnreachable)
-    );
-    assert_eq!(body.outcomes[0].retry_after_ms, Some(7_000));
 }
 
 #[tokio::test]
@@ -164,6 +95,7 @@ async fn per_pushkin_concurrency_limit_does_not_leak_provider_state() {
         .json(&payload(vec![device("com.example.app", "one")]))
         .send(&service);
     let request_b = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .add_header("Idempotency-Key", "second", true)
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service);
 
@@ -198,10 +130,7 @@ async fn duplicate_device_ids_are_rejected_at_ingress() {
 async fn distinct_device_ids_are_not_deduplicated_within_one_request() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
     let first = device("com.example.app", "shared-route");
     let second = crate::registrations::test_support::device(
         "com.example.app",
@@ -216,7 +145,7 @@ async fn distinct_device_ids_are_not_deduplicated_within_one_request() {
 
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     assert_notify_ok(&mut response, vec![]).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -352,61 +281,6 @@ async fn registered_blank_provider_app_is_rejected_without_dispatch() {
 }
 
 #[tokio::test]
-async fn mixed_success_and_temporary_failure_returns_200() {
-    let service = test_service(vec![
-        (
-            "com.example.ok",
-            Arc::new(TestPushkin::new("com.example.ok", TestBehavior::Accept)),
-        ),
-        (
-            "com.example.retry",
-            Arc::new(TestPushkin::new(
-                "com.example.retry",
-                TestBehavior::TemporaryError,
-            )),
-        ),
-    ]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&payload(vec![
-            device("com.example.ok", "ok"),
-            device("com.example.retry", "retry"),
-        ]))
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    assert_notify_ok(
-        &mut response,
-        vec![rejected(Some("com.example.retry"), "retry")],
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn all_temporary_failures_return_conserved_rejections() {
-    let service = test_service(vec![(
-        "com.example.retry",
-        Arc::new(TestPushkin::new(
-            "com.example.retry",
-            TestBehavior::TemporaryError,
-        )),
-    )]);
-
-    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&payload(vec![device("com.example.retry", "retry")]))
-        .send(&service)
-        .await;
-
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    assert_notify_ok(
-        &mut response,
-        vec![rejected(Some("com.example.retry"), "retry")],
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn exact_replay_returns_the_original_per_device_outcomes() {
     let success_pushkin = Arc::new(TestPushkin::new("com.example.ok", TestBehavior::Accept));
     let success_calls = success_pushkin.calls.clone();
@@ -415,30 +289,156 @@ async fn exact_replay_returns_the_original_per_device_outcomes() {
         TestBehavior::TemporaryError,
     ));
     let retry_calls = retry_pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![
-            ("com.example.ok", success_pushkin as Arc<dyn Pushkin>),
-            ("com.example.retry", retry_pushkin as Arc<dyn Pushkin>),
-        ],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![
+        ("com.example.ok", success_pushkin as Arc<dyn Pushkin>),
+        ("com.example.retry", retry_pushkin as Arc<dyn Pushkin>),
+    ]);
     let request_body = payload(vec![
         device("com.example.ok", "ok"),
         device("com.example.retry", "retry"),
     ]);
 
-    let first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+    let mut first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&request_body)
         .send(&service)
         .await;
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
-    let second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+    let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&request_body)
         .send(&service)
         .await;
     assert_eq!(second.status_code.unwrap(), StatusCode::OK);
 
-    assert_eq!(success_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(retry_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first.take_json::<Value>().await.unwrap(),
+        second.take_json::<Value>().await.unwrap()
+    );
+    assert_eq!(success_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(retry_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn postgres_multi_process_mixed_device_replay() {
+    use crate::retry_queue::{RetryQueue, RetryQueueCipher, RetryWorkerConfig, run_worker};
+    let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap();
+    let child = std::env::var("FLORIA_TEST_RECEIPT_SCOPE").ok();
+    let gateway = child
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let provider = Arc::new(TestPushkin::new("test.mixed", TestBehavior::Accept));
+    let registry = PushkinRegistry::new(HashMap::from([(
+        "test.mixed".to_owned(),
+        provider.clone() as Arc<dyn Pushkin>,
+    )]));
+    let mut state = AppState::new(Arc::new(registry));
+    let queue = Arc::new(
+        RetryQueue::postgres(
+            Default::default(),
+            url.clone(),
+            gateway.clone(),
+            RetryQueueCipher::new(b"fixture"),
+        )
+        .await
+        .unwrap(),
+    );
+    state.notify_retry_queue = Some(queue.clone());
+    state.registrations = Arc::new(crate::registrations::test_support::directory());
+    state.notify_auth = notify_auth_config();
+    let state = Arc::new(state);
+    let service = Service::new(build_router(state.clone()));
+    let id = format!("ak:device:0196419b-0000-7000-8000-{}", &gateway[24..]);
+    if child.is_none() {
+        crate::registrations::test_support::device("test.mixed", "opaque-token", &id);
+        let spawn = || {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "service::tests::delivery::postgres_multi_process_mixed_device_replay",
+                ])
+                .env("FLORIA_TEST_RECEIPT_SCOPE", &gateway)
+                .spawn()
+                .unwrap()
+        };
+        let mut one = spawn();
+        let mut two = spawn();
+        assert!(one.wait().unwrap().success());
+        assert!(two.wait().unwrap().success());
+        let pool = crate::postgres_support::PostgresPool::new(&url, "receipt proof").unwrap();
+        crate::registrations::test_support::database(|| {
+            pool.with_client(async |c| {
+                let row = c
+                    .query_one(
+                        "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
+                        &[&gateway],
+                    )
+                    .await?;
+                assert_eq!(row.get::<_, i64>(0), 1);
+                Ok(())
+            })
+            .unwrap()
+        });
+    }
+    let mut body = payload(vec![
+        json!({"device_id":id}),
+        json!({"device_id":"ak:device:0196419b-0000-7000-8000-ffffffffffff"}),
+    ]);
+    let endpoint = "http://127.0.0.1/_arkret/edge/push/notify";
+    let mut response = authenticated_notify_request(endpoint)
+        .json(&body)
+        .send(&service)
+        .await;
+    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
+    let result: Value = response.take_json().await.unwrap();
+    assert_eq!(result["outcomes"][0]["gateway_status"], "accepted");
+    assert_eq!(result["outcomes"][1]["gateway_status"], "rejected");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    if child.is_some() {
+        return;
+    }
+    body["reason_code"] = json!("historical_only");
+    let conflict = authenticated_notify_request(endpoint)
+        .json(&body)
+        .send(&service)
+        .await;
+    assert_eq!(conflict.status_code.unwrap(), StatusCode::CONFLICT);
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(run_worker(
+        queue,
+        state,
+        RetryWorkerConfig {
+            poll_interval: Duration::from_millis(5),
+            batch_item_count: 2,
+        },
+        rx,
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while provider.calls.load(Ordering::SeqCst) == 0 {
+            sleep(Duration::from_millis(10)).await
+        }
+    })
+    .await
+    .unwrap();
+    tx.send(true).unwrap();
+    handle.await.unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let pool = crate::postgres_support::PostgresPool::new(&url, "receipt proof").unwrap();
+    crate::registrations::test_support::database(|| {
+        pool.with_client(async |c| {
+            let row = c
+                .query_one(
+                    "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
+                    &[&gateway],
+                )
+                .await?;
+            assert_eq!(row.get::<_, i64>(0), 0);
+            c.execute(
+                "DELETE FROM floria_notify_receipts WHERE gateway=$1",
+                &[&gateway],
+            )
+            .await?;
+            Ok(())
+        })
+        .unwrap()
+    });
 }

@@ -5,7 +5,6 @@ pub mod audit;
 pub mod auth;
 pub mod circuit_breaker;
 pub mod config;
-pub mod dedup;
 pub mod egress;
 pub mod error;
 pub mod metrics;
@@ -44,7 +43,6 @@ pub(crate) fn ensure_rustls_crypto_provider() {
 use audit::AuditSink;
 use circuit_breaker::CircuitBreaker;
 use config::{InternalAuthConfig, NotifyAuthConfig};
-use dedup::NotifyDeduplicator;
 use nonce_store::NonceStore;
 use pushkin::PushkinRegistry;
 use rate_limit::NotifyRateLimiter;
@@ -55,7 +53,6 @@ pub struct AppState {
     pub registry: Arc<PushkinRegistry>,
     pub public_base_url: String,
     pub audit_sink: Option<Arc<dyn AuditSink>>,
-    pub notify_deduplicator: Option<Arc<NotifyDeduplicator>>,
     pub notify_auth: NotifyAuthConfig,
     pub gateway_service_resolution:
         Option<Arc<arkret_models_identity::AuthenticatedServiceResolution>>,
@@ -92,7 +89,6 @@ impl AppState {
             registry,
             public_base_url: "http://127.0.0.1:5000/".to_owned(),
             audit_sink: None,
-            notify_deduplicator: None,
             notify_auth: NotifyAuthConfig::default(),
             gateway_service_resolution: None,
             registrations: Arc::new(registrations::RegistrationDirectory::default()),
@@ -104,15 +100,6 @@ impl AppState {
             notify_retry_queue: None,
             circuit_breaker: Some(Arc::new(CircuitBreaker::default())),
         }
-    }
-
-    pub fn with_notify_deduplicator(
-        registry: Arc<PushkinRegistry>,
-        notify_deduplicator: Arc<NotifyDeduplicator>,
-    ) -> Self {
-        let mut state = Self::new(registry);
-        state.notify_deduplicator = Some(notify_deduplicator);
-        state
     }
 }
 

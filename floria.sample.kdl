@@ -18,12 +18,6 @@ http {
   bind_addresses "127.0.0.1"
   port 5000
   public_base_url "http://127.0.0.1:5000/"
-  notify_dedup_ttl_seconds 0
-  notify_dedup {
-    backend "memory"
-    key_prefix "floria"
-    // redis_url "redis://127.0.0.1:6379/0"
-  }
   notify_auth {
     // Basic bearer profile:
     // bearer_tokens "replace-me"
@@ -86,10 +80,8 @@ http {
     // // key_prefix "floria"
   }
   notify_retry_queue {
-    enabled #false
-    backend "memory"
-    // // backend "redis"
-    // // redis_url "redis://127.0.0.1:6379/4"
+    // postgres_url "postgres://localhost/floria"
+    // encryption_key_file "./queue.key"
     max_attempt_count 5
     default_backoff_seconds 30
     max_backoff_seconds 900

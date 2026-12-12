@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::notify::{NotifyDedupConfig, NotifyRateLimitConfig, NotifyRetryQueueConfig};
+use super::notify::{NotifyRateLimitConfig, NotifyRetryQueueConfig};
 use super::notify_auth::NotifyAuthConfig;
 use super::registration_handoff::RegistrationHandoffConfig;
 use super::{
@@ -20,8 +20,6 @@ pub struct HttpConfig {
     pub bind_addresses: Vec<String>,
     /// Canonical public Arkret transport root advertised in ServiceDescribe.
     pub public_base_url: String,
-    pub notify_dedup_ttl_seconds: u64,
-    pub notify_dedup: NotifyDedupConfig,
     pub notify_auth: NotifyAuthConfig,
     pub registration_sources: std::collections::BTreeMap<
         arkret_wire::DidCoreId,
@@ -42,8 +40,6 @@ impl Default for HttpConfig {
             port: 5000,
             bind_addresses: vec!["127.0.0.1".to_owned()],
             public_base_url: "http://127.0.0.1:5000/".to_owned(),
-            notify_dedup_ttl_seconds: 0,
-            notify_dedup: NotifyDedupConfig::default(),
             notify_auth: NotifyAuthConfig::default(),
             registration_sources: Default::default(),
             registration_handoff: RegistrationHandoffConfig::default(),
@@ -72,7 +68,6 @@ impl HttpConfig {
             "http",
             self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
         );
-        self.notify_dedup.emit_startup_warnings();
         self.notify_auth.emit_startup_warnings();
         self.registration_handoff.emit_startup_warnings();
         self.internal_auth.emit_startup_warnings();
@@ -101,7 +96,6 @@ impl HttpConfig {
         if self.notify_auth.production_mode && public_base_url.scheme() != "https" {
             bail!("http.public_base_url must use https when notify_auth.production_mode=true");
         }
-        self.notify_dedup.validate(self.notify_dedup_ttl_seconds)?;
         self.notify_auth.validate()?;
         if let Some(resolution) = &self.notify_auth.gateway_service_resolution {
             let projection = resolution.projection().map_err(|error| {

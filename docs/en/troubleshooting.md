@@ -4,39 +4,15 @@ Common operational failure modes for floria, with diagnostic commands
 and a recovery path. Pair this with `docs/en/grafana-dashboard.json`
 and the alert rules in `docs/en/prometheus-alerts.yml`.
 
-## Redis disconnect
+## Notification storage unavailable
 
-**Symptom**: `/ready` returns 503; logs show
-`failed to connect to Redis backend …`; Prometheus
-`floria_redis_disconnect_total` climbs; `/notify` returns 503 when
-`notify_dedup.backend=redis` (permissive policy) or 429 (strict).
-
-**Triage**:
-
-1. From a floria pod, `redis-cli -u $REDIS_URL ping` — confirms the
-   network path and AUTH.
-2. Inspect Redis memory pressure: `INFO memory`. The dedup cache uses
-   short TTLs, but a long-tail retry-queue Lua eviction can be
-   triggered by `maxmemory-policy=allkeys-lru`. Set the policy to
-   `volatile-lru` so only TTL'd keys are evicted.
-3. Check the failure policy in config: `notify_dedup.redis_failure_policy`
-   and `notify_rate_limits.redis_failure_policy`. `permissive` favors
-   availability (request strands through with reduced guarantees);
-   `strict` favors correctness (429 until Redis recovers).
-
-**Recovery**:
-
-- Restart Redis primary; floria reconnects on the next request.
-- If running with Sentinel, force failover with `redis-cli SENTINEL FAILOVER mymaster`.
-- After recovery, watch `floria_notify_dedup_lookup_total{outcome="miss"}` —
-  a brief spike of misses is expected as the cache warms up; sustained
-  miss-rate above 50% suggests Redis still has connectivity issues.
+If the gateway cannot commit a receipt, check PostgreSQL connectivity, privileges and free space. Retry unknown results with the original idempotency key and body. Jobs in floria_notify_jobs with terminal='corrupt' are quarantined. Check the configured encryption key before investigating individual jobs. Redis is used only for optional nonce and rate limit backends.
 
 ## Retry queue backlog
 
 **Symptom**: `floria_retry_queue_depth` keeps climbing; alert
 `FloriaRetryQueueBackedUp` fires; dead-letter ring fills (visible
-through the configured PG overlay or the dead-letter snapshot route
+through the dead-letter snapshot route
 `GET /_floria/admin/push/dead-letters?limit=N` — internal-auth bearer,
 see `docs/en/internal-endpoints.md`).
 

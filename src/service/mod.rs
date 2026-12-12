@@ -13,6 +13,7 @@ mod health;
 mod integration_describe;
 mod internal;
 mod metrics;
+pub(crate) use metrics::record_delivery;
 mod notify;
 mod registration_handoff;
 mod server_describe;

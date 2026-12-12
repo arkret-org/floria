@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use arkret_models_integration::{
     AgentEventRouting, PushGatewaySubmissionOutcome, PushNotificationEnvelope,
@@ -14,70 +14,33 @@ use super::MAX_REQUEST_SIZE;
 use super::metrics::finish_error;
 use crate::audit::AuditEvent;
 use crate::auth::authenticate_notify_request;
-use crate::models::{DeviceExt, NotificationContext, NotificationExt, PushNotifyHttpResponse};
+use crate::models::{DeviceExt, PushNotifyHttpResponse};
 use crate::{AppState, metrics as app_metrics};
 
-mod dispatch;
 mod helpers;
-mod response;
 mod validation;
 
 #[cfg(test)]
 mod tests;
 
-use dispatch::dispatch_notification_devices;
 pub(super) use helpers::idempotency_cache_key;
 use helpers::{
-    RetryDispatch, cache_success_response, delivery_receipt, enqueue_retry,
-    finish_standard_notify_json, mark_delivered_devices, normalized_notify_dedup_key,
-    notify_rate_limit_checks, optional_owned_string, record_required_audit_event, rejected_device,
-    resolve_idempotency_key,
+    finish_standard_notify_json, notify_rate_limit_checks, optional_owned_string,
+    record_rejected_devices_audit_or_finish, record_required_audit_event, rejected_device,
+    request_hash, resolve_idempotency_key,
 };
-use response::finish_dispatch;
 use validation::{
     BLIND_PROFILE_PLAINTEXT_REASON, VISIBLE_DEVICE_OPT_IN_REASON, validate_notification_contract,
     validate_plaintext_identity_metadata,
 };
 
+use crate::retry_queue::{Decision, RetryEnvelope, RetryQueue, Submission};
+
 /// Round 4 — `reason_code=historical_only` short-circuits coland's
 /// diagnostic replay. floria MUST NOT fan the request out a second
-/// time; it answers 200 with one accepted gateway outcome per input
+/// time; it answers 200 with one duplicate gateway outcome per input
 /// device and no provider retries. The wire constant comes from the SDK.
 const HISTORICAL_ONLY_REASON: &str = arkret_wire::ReasonCode::HISTORICAL_ONLY;
-
-const CIRCUIT_BREAKER_RETRY_AFTER: Duration = Duration::from_secs(30);
-
-async fn wait_for_provider_timing_bucket(request_id: &str, bucket: Duration) {
-    let delay = provider_timing_bucket_delay(SystemTime::now(), bucket);
-    if delay == Duration::ZERO {
-        return;
-    }
-    tracing::info!(
-        request_id,
-        delay_ms = delay.as_millis(),
-        bucket_ms = bucket.as_millis(),
-        "delaying provider dispatch until timing bucket boundary"
-    );
-    tokio::time::sleep(delay).await;
-}
-
-fn provider_timing_bucket_delay(now: SystemTime, bucket: Duration) -> Duration {
-    if bucket == Duration::ZERO {
-        return Duration::ZERO;
-    }
-    let Ok(elapsed) = now.duration_since(UNIX_EPOCH) else {
-        return bucket;
-    };
-    let bucket_nanos = bucket.as_nanos();
-    if bucket_nanos == 0 {
-        return Duration::ZERO;
-    }
-    let elapsed_in_bucket = elapsed.as_nanos() % bucket_nanos;
-    if elapsed_in_bucket == 0 {
-        return Duration::ZERO;
-    }
-    Duration::from_nanos((bucket_nanos - elapsed_in_bucket).min(u64::MAX as u128) as u64)
-}
 
 fn push_target_id(notification: &PushNotificationEnvelope) -> arkret_wire::PushTargetId {
     notification
@@ -106,27 +69,6 @@ fn no_fanout_response(
 ) -> PushNotifyHttpResponse {
     let outcomes = no_fanout_outcomes(notification);
     PushNotifyHttpResponse::new(request_id, push_target_id(notification), outcomes)
-}
-
-fn circuit_breaker_key(
-    pushkin: &str,
-    notification: &PushNotificationEnvelope,
-) -> crate::circuit_breaker::BreakerKey {
-    crate::circuit_breaker::BreakerKey::new(
-        pushkin,
-        notification
-            .realm_route_token()
-            .or_else(|| notification.realm_id()),
-        notification.scope_route_token(),
-    )
-}
-
-fn circuit_breaker_scope(notification: &PushNotificationEnvelope) -> (&'static str, Option<&str>) {
-    if notification.scope_route_token().is_some() {
-        ("scope", None)
-    } else {
-        ("realm", notification.realm_id())
-    }
 }
 
 #[handler]
@@ -242,7 +184,6 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    let raw_request_hash = crate::dedup::request_hash(body.as_ref());
 
     let request =
         match serde_json::from_slice::<arkret_models_integration::PushNotifyRequestBody>(&body) {
@@ -304,13 +245,48 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         );
         return;
     };
-    // Round 4 (spec a77b995) — short-circuit the push pipeline when
-    // coland tells us this is a diagnostic replay
-    // (`reason_code=historical_only`). We answer 200 with one duplicate
-    // outcome per input device so coland's idempotency cache stays consistent, but
-    // no provider call is issued and no per-device dedup state is
-    // touched. Any other `reason_code` value is rejected — floria
-    // only honors the well-known no-op shape on the request side.
+    let Some(queue) = &state.notify_retry_queue else {
+        unavailable(res, &request_id, started);
+        return;
+    };
+    let Ok(canonical) = serde_json::from_slice::<serde_json::Value>(&body)
+        .map_err(anyhow::Error::from)
+        .and_then(|v| Ok(arkret_canonical::canonical::canonical_json_bytes(&v)?))
+    else {
+        finish_error(
+            res,
+            StatusCode::BAD_REQUEST,
+            arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
+            "invalid canonical push request",
+            None,
+            Some(&request_id),
+            started,
+        );
+        return;
+    };
+    let key_hash = idempotency_cache_key(&idempotency_key);
+    let destination = caller
+        .destination_id
+        .as_ref()
+        .map(|id| id.as_str())
+        .unwrap_or(&state.public_base_url);
+    let submission = Submission {
+        key: request_hash(
+            format!("ak.edge.push.command.notify.v1\0{source}\0{destination}\0{key_hash}")
+                .as_bytes(),
+        ),
+        key_hash,
+        fingerprint: request_hash(&canonical),
+    };
+    let receipt = Receipt {
+        queue,
+        submission,
+        request_id: &request_id,
+        started,
+    };
+    if receipt.resolve(None, res).await {
+        return;
+    }
     match request.reason_code.as_ref().map(|reason| reason.as_str()) {
         None => {}
         Some(value) if value == HISTORICAL_ONLY_REASON => {
@@ -319,7 +295,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 "answering 200 no-fanout ack for reason_code=historical_only"
             );
             let response = no_fanout_response(&request_id, &request.notification);
-            finish_standard_notify_json(res, StatusCode::OK, &response, started);
+            receipt.resolve(Some((response, Vec::new())), res).await;
             return;
         }
         Some(_) => {
@@ -343,10 +319,9 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     //   * `ak.self.agent.{pause, resume, deactivate}` — durable lifecycle. Silently consumed: 200
     //     OK + zero fanout. Current lifecycle and participation admission are evaluated by the
     //     upstream Sync / notification service before it constructs this closed push envelope.
-    //   * `ak.agent.{action_request, action_approve, action_reject}` —
-    //     actor-private. Dropped: 200 OK + zero fanout. A future opt-in subscription gate may
-    //     upgrade specific kinds onto a dedicated agent-runtime endpoint, but until that mechanism
-    //     exists the default is drop.
+    //   * `ak.agent.{action_request, action_approve, action_reject}` — actor-private. Dropped: 200
+    //     OK + zero fanout. A future opt-in subscription gate may upgrade specific kinds onto a
+    //     dedicated agent-runtime endpoint, but until that mechanism exists the default is drop.
     //
     // Either case answers 200 so the caller's pipeline advances, with
     // one duplicate gateway outcome per input device and no new route takeover.
@@ -374,7 +349,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             }
         }
         let response = no_fanout_response(&request_id, &request.notification);
-        finish_standard_notify_json(res, StatusCode::OK, &response, started);
+        receipt.resolve(Some((response, Vec::new())), res).await;
         return;
     }
     // Any other `event_kind` string falls through — floria does not
@@ -444,7 +419,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             "answering 200 audit-pipeline ack after audit sink write; SKIPPING push fanout"
         );
         let response = no_fanout_response(&request_id, &request.notification);
-        finish_standard_notify_json(res, StatusCode::OK, &response, started);
+        receipt.resolve(Some((response, Vec::new())), res).await;
         return;
     }
     let notification = request.notification;
@@ -545,46 +520,6 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         return;
     }
 
-    let request_fingerprint =
-        normalized_notify_dedup_key(&notification).unwrap_or(raw_request_hash);
-    let request_key = idempotency_cache_key(&idempotency_key);
-    let dedup_key = format!("{}:{}", source, request_key);
-    if let Some(deduplicator) = state.notify_deduplicator.as_ref() {
-        if deduplicator
-            .conflicts_async(&dedup_key, &request_fingerprint)
-            .await
-        {
-            app_metrics::notify_dedup_lookup("conflict");
-            finish_error(
-                res,
-                StatusCode::CONFLICT,
-                arkret_wire::error_codes::ErrorCode::DUPLICATE_CONFLICT,
-                "same idempotency key maps to different canonical request body",
-                None,
-                Some(&request_id),
-                started,
-            );
-            return;
-        }
-        if let Some(cached) = deduplicator
-            .lookup_async(&dedup_key, &request_fingerprint)
-            .await
-            && registrations.iter().all(Option::is_some)
-        {
-            app_metrics::notify_dedup_lookup("hit");
-            app_metrics::notify_request_cache_hit();
-            tracing::info!(
-                request_id = %request_id,
-                ttl_secs = deduplicator.ttl().as_secs(),
-                idempotency_key = %idempotency_key,
-                "serving /notify response from dedup cache"
-            );
-            let response = cached.response.with_request_id(request_id);
-            finish_standard_notify_json(res, StatusCode::OK, &response, started);
-            return;
-        }
-        app_metrics::notify_dedup_lookup("miss");
-    }
     app_metrics::notification_received();
 
     if notification.devices.is_empty() {
@@ -629,38 +564,145 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 push_target_id(&notification),
                 outcomes,
             );
-            cache_success_response(&state, &dedup_key, &request_fingerprint, &response).await;
-            finish_standard_notify_json(res, StatusCode::OK, &response, started);
+
+            receipt.resolve(Some((response, Vec::new())), res).await;
             return;
         }
     }
 
-    let context = NotificationContext {
-        request_id: request_id.clone(),
-        start_time: Instant::now(),
-        allow_plaintext_metadata: caller.allow_plaintext_metadata,
-    };
-
-    let summary = dispatch_notification_devices(
+    let mut outcomes = Vec::with_capacity(notification.devices.len());
+    let mut jobs = Vec::new();
+    let mut rejected = Vec::new();
+    for (route, registration) in notification.devices.iter().zip(&registrations) {
+        let id = route.device_id.clone();
+        let Some(device) = registration else {
+            outcomes.push(PushGatewaySubmissionOutcome::rejected(
+                id,
+                PushNotifyReasonCode::PushTargetUnknown,
+                None,
+            ));
+            continue;
+        };
+        let app = device.app_id().unwrap_or_default();
+        let providers = state.registry.find_pushkins(app);
+        let reason = if app.is_empty() || device.push_key().is_none_or(str::is_empty) {
+            Some(PushNotifyReasonCode::PushTokenInvalid)
+        } else if providers.len() != 1 {
+            Some(PushNotifyReasonCode::UnsupportedProfile)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            rejected.push(rejected_device(device, device.push_key()));
+            outcomes.push(PushGatewaySubmissionOutcome::rejected(id, reason, None));
+            continue;
+        }
+        let provider = providers[0].name();
+        app_metrics::device_push_received();
+        app_metrics::pushkin_selected(provider);
+        let mut job = RetryEnvelope::new(
+            &request_id,
+            provider,
+            source.clone(),
+            PushNotificationEnvelope {
+                devices: vec![route.clone()],
+                ..notification.clone()
+            },
+            Duration::ZERO,
+            "",
+        )
+        .with_attempt(0);
+        job.bucket_seconds = state.provider_timing_bucket.as_secs();
+        job.registration_id = device.registration_id.to_string();
+        job.allow_plaintext_metadata =
+            caller.allow_plaintext_metadata && device.visible_notification_opt_in;
+        jobs.push(job);
+        outcomes.push(PushGatewaySubmissionOutcome::accepted(id));
+    }
+    if !record_rejected_devices_audit_or_finish(
         &state,
-        &notification,
-        &registrations,
-        source,
-        &context,
-        &dedup_key,
-    )
-    .await;
-
-    finish_dispatch(
-        &state,
+        &request_id,
         &caller,
-        &context.request_id,
         &notification,
-        &dedup_key,
-        &request_fingerprint,
-        summary,
+        &rejected,
         res,
         started,
     )
-    .await;
+    .await
+    {
+        return;
+    }
+    let response =
+        PushNotifyHttpResponse::new(request_id.clone(), push_target_id(&notification), outcomes);
+    receipt.resolve(Some((response, jobs)), res).await;
+}
+
+struct Receipt<'a> {
+    queue: &'a Arc<RetryQueue>,
+    submission: Submission,
+    request_id: &'a str,
+    started: Instant,
+}
+
+impl Receipt<'_> {
+    // A miss is only a hint. Commit always rechecks the complete identity.
+    async fn resolve(
+        &self,
+        plan: Option<(PushNotifyHttpResponse, Vec<RetryEnvelope>)>,
+        res: &mut Response,
+    ) -> bool {
+        let response = plan.as_ref().map(|(r, _)| r.clone());
+        let response = match self.queue.decide(&self.submission, plan).await {
+            Ok(Decision::New) => {
+                let Some(response) = response else {
+                    return false;
+                };
+                app_metrics::notify_dedup_lookup("miss");
+                app_metrics::notify_delivery_outcomes(
+                    response.accepted(),
+                    response.body.outcomes.len() - response.accepted(),
+                    0,
+                    0,
+                );
+                response
+            }
+            Ok(Decision::Replay(response)) => {
+                app_metrics::notify_dedup_lookup("hit");
+                app_metrics::notify_request_cache_hit();
+                response
+            }
+            Ok(Decision::Conflict) => {
+                app_metrics::notify_dedup_lookup("conflict");
+                finish_error(
+                    res,
+                    StatusCode::CONFLICT,
+                    arkret_wire::error_codes::ErrorCode::DUPLICATE_CONFLICT,
+                    "same idempotency key maps to different canonical request body",
+                    None,
+                    Some(self.request_id),
+                    self.started,
+                );
+                return true;
+            }
+            Err(error) => {
+                tracing::error!(%error,"notify receipt unavailable");
+                unavailable(res, self.request_id, self.started);
+                return true;
+            }
+        };
+        finish_standard_notify_json(res, StatusCode::OK, &response, self.started);
+        true
+    }
+}
+
+fn unavailable(res: &mut Response, id: &str, started: Instant) {
+    finish_error(
+        res,
+        StatusCode::SERVICE_UNAVAILABLE,
+        arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
+        "gateway takeover unavailable; retry with the original request key",
+        None,
+        Some(id),
+        started,
+    );
 }

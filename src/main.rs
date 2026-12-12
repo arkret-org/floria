@@ -5,7 +5,6 @@ use anyhow::{Context, Result, bail};
 use floria::audit::{AuditSink, HttpAuditSink, JsonlAuditSink};
 use floria::auth::redact_url_credentials;
 use floria::config::{Config, resolve_path};
-use floria::dedup::NotifyDeduplicator;
 use floria::nonce_store::{NonceStore, RedisFailurePolicy};
 use floria::observability::{self, TelemetryGuard};
 use floria::pushkin::PushkinRegistry;
@@ -36,44 +35,7 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
         bail!("no app IDs are configured; define at least one entry under apps");
     }
 
-    let mut state = if config.http.notify_dedup_ttl_seconds > 0 {
-        let ttl = std::time::Duration::from_secs(config.http.notify_dedup_ttl_seconds);
-        let backend_kind = config.http.notify_dedup.backend_kind();
-        let deduplicator = match backend_kind {
-            "memory" => Arc::new(NotifyDeduplicator::new(ttl)),
-            "redis" => {
-                let redis_url = config
-                    .http
-                    .notify_dedup
-                    .redis_url
-                    .as_deref()
-                    .expect("validated notify_dedup.redis_url");
-                tracing::info!(
-                    ttl_secs = ttl.as_secs(),
-                    backend = "redis",
-                    redis = %redact_url_credentials(redis_url),
-                    key_prefix = config.http.notify_dedup.key_prefix(),
-                    "enabling notify request deduplication cache"
-                );
-                Arc::new(NotifyDeduplicator::redis(
-                    ttl,
-                    redis_url,
-                    config.http.notify_dedup.key_prefix(),
-                )?)
-            }
-            backend => bail!("unsupported notify_dedup backend `{backend}`"),
-        };
-        if backend_kind == "memory" {
-            tracing::info!(
-                ttl_secs = ttl.as_secs(),
-                backend = "memory",
-                "enabling notify request deduplication cache"
-            );
-        }
-        AppState::with_notify_deduplicator(registry, deduplicator)
-    } else {
-        AppState::new(registry)
-    };
+    let mut state = AppState::new(registry);
     state.audit_sink = build_audit_sink(&config, path.parent().unwrap_or_else(|| Path::new(".")))?;
     state.notify_auth = config.http.notify_auth.clone();
     state.gateway_service_resolution = config
@@ -170,98 +132,56 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
         };
         state.notify_rate_limiter = Some(Arc::new(limiter));
     }
-    let mut retry_worker_handle: Option<(
-        tokio::sync::watch::Sender<bool>,
-        tokio::task::JoinHandle<()>,
-        std::time::Duration,
-    )> = None;
-    if config.http.notify_retry_queue.enabled() {
-        let queue_config = config.http.notify_retry_queue.clone();
-        let retry_config = RetryQueueConfig {
-            max_attempt_count: queue_config.max_attempt_count,
-            default_backoff: std::time::Duration::from_secs(queue_config.default_backoff_seconds),
-            max_backoff: std::time::Duration::from_secs(queue_config.max_backoff_seconds),
-            dead_letter_capacity: queue_config.dead_letter_capacity as usize,
-        };
-        let cipher = match queue_config.encryption_key_material()? {
-            Some(material) => {
-                tracing::info!("enabling AEAD encryption for notify retry queue envelopes");
-                Some(RetryQueueCipher::new(&material))
-            }
-            None => None,
-        };
-        let queue = match queue_config.backend_kind() {
-            "redis" => {
-                let redis_url = queue_config
-                    .redis_url
-                    .clone()
-                    .expect("validated notify_retry_queue.redis_url");
-                tracing::info!(
-                    backend = "redis",
-                    redis = %redact_url_credentials(&redis_url),
-                    key_prefix = queue_config.key_prefix(),
-                    max_attempt_count = queue_config.max_attempt_count,
-                    aead_enabled = cipher.is_some(),
-                    deadletter_pg = queue_config.deadletter_pg_url().is_some(),
-                    "enabling /notify retry queue"
-                );
-                RetryQueue::redis_with_cipher(
-                    retry_config,
-                    &redis_url,
-                    queue_config.key_prefix().to_owned(),
-                    cipher,
-                )?
-            }
-            _ => {
-                tracing::info!(
-                    backend = "memory",
-                    max_attempt_count = queue_config.max_attempt_count,
-                    deadletter_pg = queue_config.deadletter_pg_url().is_some(),
-                    "enabling /notify retry queue"
-                );
-                RetryQueue::memory(retry_config)
-            }
-        };
-        let queue = if let Some(pg_url) = queue_config.deadletter_pg_url() {
-            let overlay = floria::retry_queue::DeadLetterPgOverlay::new(
-                pg_url,
-                queue_config.deadletter_pg_table(),
-            )?;
-            queue.with_deadletter_pg(overlay)?
-        } else {
-            queue
-        };
-        let queue = Arc::new(queue);
-        state.notify_retry_queue = Some(queue.clone());
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-        let registry_clone = state.registry.clone();
-        let registration_directory = state.registrations.clone();
-        let registration_handoff = state.registration_handoff.clone();
-        let registration_gateway = state.public_base_url.clone();
-        let poll_interval = std::time::Duration::from_millis(queue_config.poll_interval_ms.max(50));
-        let batch_item_count = queue_config.batch_item_count.max(1) as usize;
-        let grace = queue_config.grace_period();
-        retry_worker_handle = Some((
-            shutdown_tx,
-            tokio::spawn(async move {
-                floria::retry_queue::run_worker(
-                    queue,
-                    registry_clone,
-                    registration_directory,
-                    registration_handoff,
-                    floria::retry_queue::RetryWorkerConfig {
-                        gateway_url: registration_gateway,
-                        poll_interval,
-                        batch_item_count,
-                    },
-                    shutdown_rx,
-                )
-                .await;
-            }),
-            grace,
-        ));
-    }
+    let queue_config = &config.http.notify_retry_queue;
+    let handoff = &config.http.registration_handoff;
+    let url=queue_config.postgres_url.as_deref().or_else(||handoff.postgres_url())
+        .context("notify requires http.notify_retry_queue.postgres_url or registration_handoff.postgres_url")?;
+    let key = queue_config
+        .encryption_key_material()?
+        .or_else(|| {
+            handoff
+                .encryption_key_hex
+                .as_deref()
+                .map(|key| format!("floria:notify:v1:{key}").into_bytes())
+        })
+        .context("notify requires a queue encryption key or registration handoff key")?;
+    let gateway = state
+        .notify_auth
+        .gateway_service_core_id()?
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| state.public_base_url.clone());
+    let retry_config = RetryQueueConfig {
+        max_attempt_count: queue_config.max_attempt_count,
+        default_backoff: std::time::Duration::from_secs(queue_config.default_backoff_seconds),
+        max_backoff: std::time::Duration::from_secs(queue_config.max_backoff_seconds),
+        dead_letter_capacity: queue_config.dead_letter_capacity as usize,
+    };
+    let queue = Arc::new(
+        RetryQueue::postgres(
+            retry_config,
+            url.to_owned(),
+            gateway,
+            RetryQueueCipher::new(&key),
+        )
+        .await?,
+    );
+    state.notify_retry_queue = Some(queue.clone());
     let state = Arc::new(state);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let worker_config = floria::retry_queue::RetryWorkerConfig {
+        poll_interval: std::time::Duration::from_millis(queue_config.poll_interval_ms.max(50)),
+        batch_item_count: queue_config.batch_item_count.max(1) as usize,
+    };
+    let retry_worker_handle = Some((
+        shutdown_tx,
+        tokio::spawn(floria::retry_queue::run_worker(
+            queue,
+            state.clone(),
+            worker_config,
+            shutdown_rx,
+        )),
+        queue_config.grace_period(),
+    ));
     let router = Arc::new(build_router_with_access_log(state, &config.log.access));
 
     let mut servers = JoinSet::new();

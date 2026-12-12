@@ -11,7 +11,6 @@ use tokio::time::sleep;
 
 use super::*;
 use crate::config::{NotifyAuthConfig, NotifyRateLimitConfig};
-use crate::dedup::NotifyDeduplicator;
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, RejectedDevice};
 use crate::pushkin::{AppMatcher, ConcurrencyGate, Pushkin, PushkinRegistry};
@@ -116,25 +115,9 @@ pub(super) fn test_service(pushkins: Vec<(&str, Arc<dyn Pushkin>)>) -> Service {
     );
     let mut state = AppState::new(Arc::new(registry));
     state.notify_auth = notify_auth_config();
-    state.registrations = Arc::new(crate::registrations::test_support::directory());
-    Service::new(build_router(Arc::new(state)))
-}
-
-pub(super) fn test_service_with_dedup(
-    pushkins: Vec<(&str, Arc<dyn Pushkin>)>,
-    dedup_ttl: Duration,
-) -> Service {
-    let registry = PushkinRegistry::new(
-        pushkins
-            .into_iter()
-            .map(|(name, pushkin)| (name.to_owned(), pushkin))
-            .collect::<HashMap<_, _>>(),
-    );
-    let mut state = AppState::with_notify_deduplicator(
-        Arc::new(registry),
-        Arc::new(NotifyDeduplicator::new(dedup_ttl)),
-    );
-    state.notify_auth = notify_auth_config();
+    state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
+        Default::default(),
+    )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     Service::new(build_router(Arc::new(state)))
 }
@@ -152,27 +135,9 @@ pub(super) fn test_service_with_rate_limits(
     let mut state = AppState::new(Arc::new(registry));
     state.notify_rate_limiter = Some(Arc::new(NotifyRateLimiter::new(notify_rate_limits)));
     state.notify_auth = notify_auth_config();
-    state.registrations = Arc::new(crate::registrations::test_support::directory());
-    Service::new(build_router(Arc::new(state)))
-}
-
-pub(super) fn test_service_with_dedup_and_rate_limits(
-    pushkins: Vec<(&str, Arc<dyn Pushkin>)>,
-    dedup_ttl: Duration,
-    notify_rate_limits: NotifyRateLimitConfig,
-) -> Service {
-    let registry = PushkinRegistry::new(
-        pushkins
-            .into_iter()
-            .map(|(name, pushkin)| (name.to_owned(), pushkin))
-            .collect::<HashMap<_, _>>(),
-    );
-    let mut state = AppState::with_notify_deduplicator(
-        Arc::new(registry),
-        Arc::new(NotifyDeduplicator::new(dedup_ttl)),
-    );
-    state.notify_rate_limiter = Some(Arc::new(NotifyRateLimiter::new(notify_rate_limits)));
-    state.notify_auth = notify_auth_config();
+    state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
+        Default::default(),
+    )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     Service::new(build_router(Arc::new(state)))
 }
@@ -195,6 +160,9 @@ pub(super) fn test_service_with_auth(
         state.gateway_service_resolution = Some(Arc::new(resolution));
     }
     state.notify_auth = notify_auth;
+    state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
+        Default::default(),
+    )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     Service::new(build_router(Arc::new(state)))
 }

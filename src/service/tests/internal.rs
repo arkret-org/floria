@@ -143,7 +143,7 @@ async fn internal_routes_accept_hashed_bearer_token() {
     );
     assert_eq!(
         body["detail"],
-        json!("notify deduplication cache is disabled; status lookup unavailable")
+        json!("notify receipt store is disabled; status lookup unavailable")
     );
 }
 

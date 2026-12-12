@@ -384,35 +384,6 @@
           },
           "type": "object"
         },
-        "notify_dedup": {
-          "additionalProperties": false,
-          "properties": {
-            "backend": {
-              "default": "memory",
-              "enum": [
-                "memory",
-                "redis"
-              ],
-              "type": "string"
-            },
-            "key_prefix": {
-              "default": "floria",
-              "type": "string"
-            },
-            "redis_url": {
-              "type": [
-                "string",
-                "null"
-              ]
-            }
-          },
-          "type": "object"
-        },
-        "notify_dedup_ttl_seconds": {
-          "default": 0,
-          "minimum": 0,
-          "type": "integer"
-        },
         "notify_rate_limits": {
           "additionalProperties": false,
           "properties": {
@@ -487,16 +458,8 @@
         },
         "notify_retry_queue": {
           "additionalProperties": false,
-          "description": "Retry / dead-letter queue for transient pushkin failures.",
+          "description": "Durable notify receipts and leased device jobs.",
           "properties": {
-            "backend": {
-              "default": "memory",
-              "enum": [
-                "memory",
-                "redis"
-              ],
-              "type": "string"
-            },
             "batch_item_count": {
               "default": 32,
               "minimum": 1,
@@ -507,26 +470,10 @@
               "minimum": 1,
               "type": "integer"
             },
-            "deadletter_pg_table": {
-              "default": "floria_retry_dead_letter",
-              "description": "Table the deadletter overlay writes into. Must be `table` or `schema.table` with simple SQL identifiers.",
-              "type": "string"
-            },
-            "deadletter_pg_url": {
-              "description": "Optional PostgreSQL URL for the dead-letter overlay. When set, every dead-lettered envelope is also persisted to `deadletter_pg_table` so it survives a process restart.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
             "default_backoff_seconds": {
               "default": 30,
               "minimum": 1,
               "type": "integer"
-            },
-            "enabled": {
-              "default": false,
-              "type": "boolean"
             },
             "encryption_key": {
               "default": "",
@@ -543,10 +490,6 @@
               "minimum": 1,
               "type": "integer"
             },
-            "key_prefix": {
-              "default": "floria",
-              "type": "string"
-            },
             "max_attempt_count": {
               "default": 5,
               "minimum": 1,
@@ -562,7 +505,7 @@
               "minimum": 100,
               "type": "integer"
             },
-            "redis_url": {
+            "postgres_url": {
               "type": [
                 "string",
                 "null"

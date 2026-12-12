@@ -106,6 +106,7 @@ async fn agent_actor_private_kinds_are_dropped_without_fanout() {
 
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+                .add_header("Idempotency-Key", kind, true)
                 .json(&body)
                 .send(&service)
                 .await;
@@ -158,7 +159,7 @@ async fn non_agent_event_kind_falls_through_to_push_fanout() {
         resp.outcomes[0].gateway_status,
         arkret_models_integration::PushNotifyGatewayStatus::Accepted
     );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

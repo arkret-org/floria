@@ -1,20 +1,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-use serde_json::{Map, Value};
 
 use super::super::metrics::{finish_error, finish_json};
 use crate::audit::AuditEvent;
 use crate::auth::AuthenticatedNotifyCaller;
-use crate::dedup::request_hash;
-use crate::models::{
-    DeliveryReceipt, DeviceExt, NotificationExt, PushNotifyHttpResponse, RejectedDevice,
-    redact_push_token,
-};
+use crate::models::{DeviceExt, PushNotifyHttpResponse, RejectedDevice, redact_push_token};
 use crate::rate_limit::NotifyRateLimitCheck;
 use crate::{AppState, metrics as app_metrics};
 
@@ -254,33 +249,6 @@ fn standard_notify_outcome(
     response.body.clone()
 }
 
-pub(super) async fn cache_success_response(
-    state: &Arc<AppState>,
-    key: &str,
-    request_fingerprint: &str,
-    response: &PushNotifyHttpResponse,
-) {
-    if let Some(deduplicator) = state.notify_deduplicator.as_ref() {
-        deduplicator
-            .insert_success_async(key, request_fingerprint, response.clone())
-            .await;
-    }
-}
-
-pub(super) async fn mark_delivered_devices(
-    state: &Arc<AppState>,
-    notification_key: &str,
-    targets: Vec<crate::pushkin::DispatchTarget>,
-) {
-    if let Some(deduplicator) = state.notify_deduplicator.as_ref() {
-        for target in targets {
-            deduplicator
-                .mark_delivered_device_async(notification_key, &target.app_id, &target.push_key)
-                .await;
-        }
-    }
-}
-
 pub(super) fn rejected_device(
     device: &PushRegistrationRecord,
     push_key: Option<&str>,
@@ -291,171 +259,13 @@ pub(super) fn rejected_device(
     )
 }
 
-pub(super) fn delivery_receipt(
-    provider: Option<&str>,
-    push_key: &str,
-    status: &str,
-    retry_after: Option<Duration>,
-    request_id: &str,
-) -> DeliveryReceipt {
-    DeliveryReceipt {
-        provider: provider.map(ToOwned::to_owned),
-        provider_message_id: None,
-        push_key_hash: Some(redact_push_token(push_key)),
-        status: Some(status.to_owned()),
-        retry_after_ms: retry_after.map(|value| value.as_millis().min(u64::MAX as u128) as u64),
-        timestamp: Some(unix_timestamp_string()),
-        request_id: Some(request_id.to_owned()),
-    }
-}
-
-fn unix_timestamp_string() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .to_string()
+pub(super) fn request_hash(bytes: &[u8]) -> String {
+    use blake2::{Blake2s256, Digest};
+    hex::encode(Blake2s256::digest(bytes))
 }
 
 pub(in crate::service) fn idempotency_cache_key(idempotency_key: &str) -> String {
     request_hash(format!("idempotency-key\0{idempotency_key}").as_bytes())
-}
-
-pub(super) fn normalized_notify_dedup_key(
-    notification: &PushNotificationEnvelope,
-) -> Option<String> {
-    let mut normalized = Map::new();
-
-    if let Some(value) = notification.strand_title() {
-        normalized.insert("strand_title".to_owned(), Value::String(value.to_owned()));
-    }
-    if let Some(value) = notification.realm_title() {
-        normalized.insert("realm_title".to_owned(), Value::String(value.to_owned()));
-    }
-    if let Some(value) = notification.priority.as_ref() {
-        normalized.insert("priority".to_owned(), Value::String(value.clone()));
-    }
-    if let Some(value) = notification.membership.as_ref() {
-        normalized.insert("membership".to_owned(), Value::String(value.clone()));
-    }
-    if let Some(value) = notification.sender_actor_display_name.as_ref() {
-        normalized.insert(
-            "sender_actor_display_name".to_owned(),
-            Value::String(value.clone()),
-        );
-    }
-    if let Some(value) = notification.event_id.as_ref() {
-        normalized.insert(
-            "event_id".to_owned(),
-            Value::String(value.as_str().to_owned()),
-        );
-    }
-    if let Some(value) = notification.message_id() {
-        normalized.insert("message_id".to_owned(), Value::String(value.to_owned()));
-    }
-    if let Some(value) = notification.strand_id() {
-        normalized.insert("strand_id".to_owned(), Value::String(value.to_owned()));
-    }
-    if let Some(value) = notification.realm_id() {
-        normalized.insert("realm_id".to_owned(), Value::String(value.to_owned()));
-    }
-    // Include both opaque route tokens so deliveries to distinct routes stay distinct.
-    if let Some(value) = notification.realm_route_token() {
-        normalized.insert(
-            "realm_route_token".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-    if let Some(value) = notification.scope_route_token() {
-        normalized.insert(
-            "scope_route_token".to_owned(),
-            Value::String(value.to_owned()),
-        );
-    }
-    if let Some(value) = notification.user_is_target {
-        normalized.insert("user_is_target".to_owned(), Value::Bool(value));
-    }
-    if let Some(value) = notification.push_target_id.as_ref() {
-        normalized.insert(
-            "push_target_id".to_owned(),
-            Value::String(value.as_str().to_owned()),
-        );
-    }
-    if let Some(value) = notification.wakeup_kind() {
-        normalized.insert("wakeup_kind".to_owned(), Value::String(value.to_owned()));
-    }
-    if let Some(value) = notification.push_hint.as_ref() {
-        normalized.insert("push_hint".to_owned(), Value::String(value.clone()));
-    }
-    normalized.insert(
-        "counts".to_owned(),
-        serde_json::to_value(notification.counts.clone().unwrap_or_default()).ok()?,
-    );
-
-    let mut devices = notification
-        .devices
-        .iter()
-        .map(|device| {
-            let mut normalized = Map::new();
-            normalized.insert(
-                "device_id".to_owned(),
-                Value::String(device.device_id.as_str().to_owned()),
-            );
-            Some(Value::Object(normalized))
-        })
-        .collect::<Option<Vec<_>>>()
-        .unwrap_or_default();
-    devices.sort_by_cached_key(|value| {
-        arkret_wire::canonical::canonical_json_string(value).unwrap_or_default()
-    });
-    devices.dedup();
-    normalized.insert("devices".to_owned(), Value::Array(devices));
-
-    // Canonicalize the whole fingerprint tree via the SDK so the
-    // blind-wakeup digest is byte-identical to every other arkret
-    // service (coland/inkson/chime). `canonical_json_bytes` recursively
-    // sorts object keys and emits the v1 canonical encoding, replacing
-    // floria's former local `canonical_json_value` helper.
-    arkret_wire::canonical::canonical_json_bytes(&Value::Object(normalized))
-        .ok()
-        .map(|bytes| request_hash(&bytes))
-}
-
-pub(super) struct RetryDispatch<'a> {
-    pub request_id: &'a str,
-    pub pushkin: &'a str,
-    pub source: &'a arkret_wire::DidCoreId,
-    pub notification: &'a PushNotificationEnvelope,
-    pub device: &'a PushRegistrationRecord,
-}
-
-pub(super) async fn enqueue_retry(
-    state: &Arc<AppState>,
-    dispatch: RetryDispatch<'_>,
-    retry_after: Option<Duration>,
-    error: &crate::error::DispatchError,
-) {
-    let Some(queue) = state.notify_retry_queue.as_ref() else {
-        return;
-    };
-    let backoff = retry_after.unwrap_or(queue.config().default_backoff);
-    let envelope = crate::retry_queue::RetryEnvelope::new(
-        dispatch.request_id,
-        dispatch.pushkin,
-        dispatch.source.clone(),
-        PushNotificationEnvelope {
-            push_target_id: dispatch.notification.push_target_id.clone(),
-            wakeup_kind: dispatch.notification.wakeup_kind.clone(),
-            devices: vec![arkret_models_integration::PushDeviceRoute {
-                device_id: dispatch.device.device_id.clone(),
-            }],
-            ..Default::default()
-        },
-        backoff,
-        error.safe_summary(),
-    );
-    queue.enqueue_async(envelope).await;
-    app_metrics::notify_retry_enqueued(dispatch.pushkin);
 }
 
 #[cfg(test)]

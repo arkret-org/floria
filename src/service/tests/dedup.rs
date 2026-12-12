@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use serde_json::json;
 
@@ -10,10 +9,7 @@ use super::*;
 async fn notify_supports_header_idempotency_key_replay() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
     let request_body = payload(vec![device("com.example.app", "cached")]);
 
     for _ in 0..2 {
@@ -25,17 +21,14 @@ async fn notify_supports_header_idempotency_key_replay() {
         assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     }
 
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn notify_duplicate_idempotency_key_with_different_body_returns_conflict() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
 
     let first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("idempotency-key", "notify-123", true)
@@ -56,7 +49,7 @@ async fn notify_duplicate_idempotency_key_with_different_body_returns_conflict()
         json!("same idempotency key maps to different canonical request body")
     );
 
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
@@ -64,7 +57,7 @@ async fn notify_rejects_idempotency_key_in_body() {
     // The push notify endpoint schema carries the idempotency key in the `Idempotency-Key` header
     // only; it is no longer a body field. A body `idempotency_key` is now
     // rejected as an unknown field (deny_unknown_fields).
-    let service = test_service_with_dedup(vec![], Duration::from_secs(60));
+    let service = test_service(vec![]);
     let request_body =
         with_idempotency_key(payload(vec![device("com.example.app", "one")]), "body-key");
 
@@ -82,10 +75,7 @@ async fn notify_rejects_idempotency_key_in_body() {
 async fn notify_dedup_cache_serves_repeated_success_without_redispatch() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
     let request_body = payload(vec![device("com.example.app", "cached")]);
 
     for _ in 0..2 {
@@ -96,17 +86,14 @@ async fn notify_dedup_cache_serves_repeated_success_without_redispatch() {
         assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     }
 
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn notify_dedup_cache_matches_reordered_equivalent_payloads() {
+async fn canonical_replay_preserves_array_order() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
-    let service = test_service_with_dedup(
-        vec![("com.example.app", pushkin as Arc<dyn Pushkin>)],
-        Duration::from_secs(60),
-    );
+    let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
 
     crate::registrations::test_support::device(
         "com.example.app",
@@ -155,14 +142,14 @@ async fn notify_dedup_cache_matches_reordered_equivalent_payloads() {
             }
         }"#;
 
-    for request_body in [first, second] {
+    for (request_body, status) in [(first, StatusCode::OK), (second, StatusCode::CONFLICT)] {
         let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
             .add_header("content-type", "application/json", true)
             .text(request_body)
             .send(&service)
             .await;
-        assert_eq!(response.status_code.unwrap(), StatusCode::OK);
+        assert_eq!(response.status_code.unwrap(), status);
     }
 
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

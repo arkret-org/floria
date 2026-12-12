@@ -1,39 +1,23 @@
-//! Retry / dead-letter queue for transient `/notify` dispatch failures.
-//!
-//! When a pushkin returns `DispatchError::Temporary`, the gateway has
-//! already replied to the caller with a retry-after hint. Rather than
-//! drop those failures, we enqueue them on a per-instance retry queue
-//! that a background worker drains: each entry is dispatched again
-//! until the maximum attempt count is reached, after which it is
-//! moved to the dead-letter ring buffer for operator inspection.
-//!
-//! ## Backends
-//!
-//! - `Memory`: in-process priority heap; suitable for single-instance deployments.
-//! - `Redis`: shared sorted set so multiple gateway replicas drain together. Each replica claims an
-//!   entry by `ZREMRANGEBYSCORE` / `ZADD NX` and the dead-letter ring lives on a fixed-length list.
-//!
-//! Failure mode mirrors the other Redis-backed components: connection
-//! errors fail open (work stays in-process and gets re-dispatched on
-//! the next worker tick) and a warning is logged.
+//! Atomic gateway receipts and leased, single-device delivery.
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use std::collections::{BinaryHeap, VecDeque};
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use arkret_models_integration::PushNotificationEnvelope;
 
+use crate::models::{NotificationContext, NotificationExt, PushNotifyHttpResponse};
+mod store;
 use anyhow::{Context, Result};
 use arkret_retry::{Jitter, RetryPolicy};
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand::RngExt;
-use redis::Commands;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use store::Store;
+pub(crate) use store::{Decision, Submission};
 
-use crate::auth::redact_url_credentials;
-use crate::postgres_support::{PostgresPool, SqlTableName};
-use crate::redis_support::{RedisConnection, RedisPool};
+use crate::postgres_support::PostgresPool;
 
 /// AAD tag bound into every encrypted retry-queue envelope so a
 /// payload moved between key prefixes / queues can't be replayed
@@ -110,95 +94,6 @@ impl RetryQueueCipher {
     }
 }
 
-/// Optional PostgreSQL dead-letter overlay. Every envelope that drops
-/// into the dead-letter ring is ALSO written to the configured PG
-/// table so it survives a process restart. The overlay is fire-and-
-/// forget — a connection failure is logged and dropped; the in-memory
-/// ring stays authoritative for the live `dead_letter_snapshot()` API
-/// and operator-facing dashboards.
-///
-/// Table schema (created by `ensure_schema`):
-///
-/// ```sql
-/// CREATE TABLE IF NOT EXISTS <table> (
-///   request_id   TEXT NOT NULL,
-///   pushkin      TEXT NOT NULL,
-///   occurred_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-///   last_error   TEXT NOT NULL,
-///   PRIMARY KEY (request_id, pushkin, occurred_at)
-/// );
-/// ```
-#[derive(Debug)]
-pub struct DeadLetterPgOverlay {
-    pool: PostgresPool,
-    target_label: String,
-    table: SqlTableName,
-}
-
-impl DeadLetterPgOverlay {
-    /// Build an overlay for a table name with an optional schema qualifier.
-    /// Each identifier must start with an ASCII letter or underscore and
-    /// contain only ASCII letters, digits, and underscores.
-    pub fn new(url: &str, table: &str) -> Result<Self> {
-        let table = SqlTableName::parse(table, "notify_retry_queue.deadletter_pg_table")?;
-        let target_label = redact_url_credentials(url);
-        Ok(Self {
-            pool: PostgresPool::new(url, target_label.clone())?,
-            target_label,
-            table,
-        })
-    }
-
-    /// Idempotent schema bootstrap. Safe to call on every startup.
-    pub fn ensure_schema(&self) -> Result<()> {
-        let stmt = format!(
-            "CREATE TABLE IF NOT EXISTS {table} (\n\
-                 request_id  TEXT NOT NULL,\n\
-                 pushkin     TEXT NOT NULL,\n\
-                 occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n\
-                 last_error  TEXT NOT NULL,\n\
-                 PRIMARY KEY (request_id, pushkin, occurred_at)\n\
-             )",
-            table = self.table.as_sql()
-        );
-        self.pool.with_client(async |client| {
-            client.batch_execute(&stmt).await.with_context(|| {
-                format!(
-                    "deadletter PG: failed to create table {}",
-                    self.table.as_sql()
-                )
-            })
-        })?;
-        Ok(())
-    }
-
-    /// Persist one dead-letter envelope. Best-effort: errors are
-    /// logged and swallowed so a PG outage cannot block the live
-    /// dispatch path.
-    pub fn record(&self, envelope: &RetryEnvelope) {
-        let stmt = format!(
-            "INSERT INTO {table} (request_id, pushkin, last_error) VALUES ($1, $2, $3)",
-            table = self.table.as_sql()
-        );
-        if let Err(error) = self.pool.with_client(async |client| {
-            client
-                .execute(
-                    stmt.as_str(),
-                    &[
-                        &envelope.request_id,
-                        &envelope.pushkin,
-                        &envelope.last_error,
-                    ],
-                )
-                .await
-                .map(|_| ())
-                .context("deadletter PG: insert failed")
-        }) {
-            tracing::warn!(error = %error, backend = %self.target_label, request_id = %envelope.request_id, "deadletter PG: insert failed");
-        }
-    }
-}
-
 /// One pending retry attempt.
 ///
 /// `retry_at_unix_ms` is the absolute timestamp at which the worker
@@ -213,6 +108,9 @@ pub struct RetryEnvelope {
     pub retry_at_unix_ms: u64,
     pub attempts: u32,
     pub last_error: String,
+    pub bucket_seconds: u64,
+    pub registration_id: String,
+    pub allow_plaintext_metadata: bool,
 }
 
 impl RetryEnvelope {
@@ -233,6 +131,9 @@ impl RetryEnvelope {
                 .saturating_add(u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX)),
             attempts: 1,
             last_error: last_error.into(),
+            bucket_seconds: 0,
+            registration_id: String::new(),
+            allow_plaintext_metadata: false,
         }
     }
 
@@ -261,449 +162,186 @@ impl Default for RetryQueueConfig {
     }
 }
 
-#[derive(Debug)]
-struct MemoryQueue {
-    pending: Mutex<BinaryHeap<MemoryEntry>>,
-    dead_letter: Mutex<VecDeque<RetryEnvelope>>,
+struct Claim {
+    id: i64,
+    lease: i64,
+    job: RetryEnvelope,
+}
+#[derive(Clone, Copy)]
+enum Action {
+    Delivered,
+    Dead,
+    Wait(Duration),
 }
 
-#[derive(Debug, Clone)]
-struct MemoryEntry(RetryEnvelope);
-
-impl PartialEq for MemoryEntry {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.retry_at_unix_ms == other.0.retry_at_unix_ms
-    }
+#[cfg(test)]
+#[derive(Default)]
+struct Memory {
+    receipts: std::collections::HashMap<String, (String, PushNotifyHttpResponse)>,
+    jobs: Vec<RetryEnvelope>,
+    dead: Vec<RetryEnvelope>,
 }
-impl Eq for MemoryEntry {}
-impl PartialOrd for MemoryEntry {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-impl Ord for MemoryEntry {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        // BinaryHeap is a max-heap; invert so the smallest retry_at
-        // pops first.
-        other.0.retry_at_unix_ms.cmp(&self.0.retry_at_unix_ms)
-    }
-}
-
-#[derive(Debug)]
-struct RedisQueue {
-    pool: RedisPool,
-    target_label: String,
-    key_prefix: String,
-    dead_letter_capacity: usize,
-    cipher: Option<RetryQueueCipher>,
-}
-
-#[derive(Debug)]
 enum Backend {
-    Memory(MemoryQueue),
-    Redis(RedisQueue),
+    Postgres(Store),
+    #[cfg(test)]
+    Memory(std::sync::Mutex<Memory>),
 }
-
-#[derive(Debug)]
 pub struct RetryQueue {
     config: RetryQueueConfig,
     backend: Backend,
-    /// Optional PostgreSQL dead-letter overlay. Wrapped in an Arc so
-    /// async-spawning callers can clone cheaply; constructed up-front
-    /// via [`RetryQueue::with_deadletter_pg`].
-    deadletter_pg: Option<std::sync::Arc<DeadLetterPgOverlay>>,
 }
 
 impl RetryQueue {
+    pub async fn postgres(
+        config: RetryQueueConfig,
+        url: String,
+        gateway: String,
+        cipher: RetryQueueCipher,
+    ) -> Result<Self> {
+        tokio::task::spawn_blocking(move || {
+            Ok(Self {
+                config,
+                backend: Backend::Postgres(Store::new(&url, gateway, cipher)?),
+            })
+        })
+        .await?
+    }
+    #[cfg(test)]
     pub fn memory(config: RetryQueueConfig) -> Self {
         Self {
             config,
-            backend: Backend::Memory(MemoryQueue {
-                pending: Mutex::new(BinaryHeap::new()),
-                dead_letter: Mutex::new(VecDeque::new()),
-            }),
-            deadletter_pg: None,
+            backend: Backend::Memory(Default::default()),
         }
     }
-
-    /// Attach a PostgreSQL dead-letter overlay. The overlay's schema is
-    /// bootstrapped synchronously here — if `CREATE TABLE` fails the
-    /// caller gets the error rather than discovering it on the first
-    /// dead-letter event.
-    pub fn with_deadletter_pg(mut self, overlay: DeadLetterPgOverlay) -> Result<Self> {
-        overlay.ensure_schema()?;
-        self.deadletter_pg = Some(std::sync::Arc::new(overlay));
-        Ok(self)
+    #[cfg(test)]
+    fn mem(&self) -> std::sync::MutexGuard<'_, Memory> {
+        match &self.backend {
+            Backend::Memory(m) => m.lock().unwrap(),
+            _ => panic!("expected test queue"),
+        }
     }
-
-    pub fn redis_with_cipher(
-        config: RetryQueueConfig,
-        redis_url: &str,
-        key_prefix: impl Into<String>,
-        cipher: Option<RetryQueueCipher>,
-    ) -> Result<Self> {
-        let client = redis::Client::open(redis_url).with_context(|| {
-            format!(
-                "invalid notify_retry_queue redis_url `{}`",
-                redact_url_credentials(redis_url)
-            )
-        })?;
-        let dead_letter_capacity = config.dead_letter_capacity;
-        let target_label = redact_url_credentials(redis_url);
-        Ok(Self {
-            config,
-            backend: Backend::Redis(RedisQueue {
-                pool: RedisPool::from_client(client, target_label.clone())?,
-                target_label,
-                key_prefix: crate::config::trimmed_or(&key_prefix.into(), "floria").to_owned(),
-                dead_letter_capacity,
-                cipher,
-            }),
-            deadletter_pg: None,
-        })
+    #[cfg(test)]
+    fn enqueue(&self, job: RetryEnvelope) {
+        self.mem().jobs.push(job)
     }
-
-    pub fn config(&self) -> &RetryQueueConfig {
-        &self.config
+    #[cfg(test)]
+    pub fn dead_letter(&self, job: RetryEnvelope) {
+        let mut m = self.mem();
+        m.dead.insert(0, job);
+        m.dead.truncate(self.config.dead_letter_capacity)
+    }
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        self.mem().jobs.len()
+    }
+    #[cfg(test)]
+    fn dead_letter_snapshot(&self, limit: usize) -> Vec<RetryEnvelope> {
+        self.mem().dead.iter().take(limit).cloned().collect()
     }
 
     pub fn backend_name(&self) -> &'static str {
-        match self.backend {
+        match &self.backend {
+            Backend::Postgres(_) => "postgres",
+            #[cfg(test)]
             Backend::Memory(_) => "memory",
-            Backend::Redis(_) => "redis",
         }
     }
-
     pub fn ready(&self) -> Result<(), String> {
         match &self.backend {
+            Backend::Postgres(pg) => pg.ready().map_err(|e| e.to_string()),
+            #[cfg(test)]
             Backend::Memory(_) => Ok(()),
-            Backend::Redis(backend) => backend.ready().map_err(|error| error.to_string()),
         }
     }
-
-    /// Enqueue a fresh failure (attempts already incremented to 1)
-    /// or a re-enqueue after a worker decides to keep retrying.
-    pub fn enqueue(&self, envelope: RetryEnvelope) {
-        if envelope.attempts >= self.config.max_attempt_count {
-            self.dead_letter(envelope);
-            return;
-        }
-        match &self.backend {
-            Backend::Memory(backend) => backend.enqueue(envelope),
-            Backend::Redis(backend) => backend.enqueue(envelope),
-        }
+    async fn run<T: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let queue = self.clone();
+        tokio::task::spawn_blocking(move || match &queue.backend {
+            Backend::Postgres(pg) => f(pg),
+            #[cfg(test)]
+            Backend::Memory(_) => anyhow::bail!("expected persistent queue"),
+        })
+        .await?
     }
-
-    pub async fn enqueue_async(self: &std::sync::Arc<Self>, envelope: RetryEnvelope) {
-        let _ = queue_operation(self, move |queue| queue.enqueue(envelope)).await;
-    }
-
-    pub fn dequeue_due(&self, limit: usize) -> Vec<RetryEnvelope> {
-        if limit == 0 {
-            return Vec::new();
-        }
-        match &self.backend {
-            Backend::Memory(backend) => backend.dequeue_due(limit),
-            Backend::Redis(backend) => backend.dequeue_due(limit),
-        }
-    }
-
-    pub fn dead_letter(&self, envelope: RetryEnvelope) {
-        // Persist to the PG overlay (if configured) FIRST. The overlay
-        // is fire-and-forget — a PG outage must not block the in-mem
-        // ring update that the dispatch loop actually reads from.
-        if let Some(overlay) = &self.deadletter_pg {
-            overlay.record(&envelope);
-        }
-        match &self.backend {
-            Backend::Memory(backend) => {
-                backend.push_dead_letter(envelope, self.config.dead_letter_capacity)
+    pub(crate) async fn decide(
+        self: &Arc<Self>,
+        s: &Submission,
+        plan: Option<(PushNotifyHttpResponse, Vec<RetryEnvelope>)>,
+    ) -> Result<Decision> {
+        #[cfg(test)]
+        if let Backend::Memory(m) = &self.backend {
+            let mut m = m.lock().unwrap();
+            if let Some((fp, response)) = m.receipts.get(&s.key) {
+                return Ok(if fp == &s.fingerprint {
+                    Decision::Replay(response.clone())
+                } else {
+                    Decision::Conflict
+                });
             }
-            Backend::Redis(backend) => backend.push_dead_letter(envelope),
-        }
-    }
-
-    pub fn uses_blocking_io(&self) -> bool {
-        matches!(self.backend, Backend::Redis(_)) || self.deadletter_pg.is_some()
-    }
-
-    pub fn pending_len(&self) -> usize {
-        match &self.backend {
-            Backend::Memory(backend) => {
-                backend.pending.lock().map(|guard| guard.len()).unwrap_or(0)
+            if let Some((response, jobs)) = plan {
+                m.receipts
+                    .insert(s.key.clone(), (s.fingerprint.clone(), response));
+                m.jobs.extend(jobs);
             }
-            Backend::Redis(backend) => backend.pending_len().unwrap_or(0) as usize,
+            return Ok(Decision::New);
         }
-    }
-
-    /// P5 — best-effort per-(provider, app_id) breakdown of the
-    /// pending depth. Used to feed `floria_notify_retry_queue_depth`
-    /// when the operator opts in to per-provider labels. Memory
-    /// backend reports an exact snapshot; the Redis backend returns
-    /// an empty map — accurate per-provider depth would require
-    /// scanning every envelope in the sorted set, which we explicitly
-    /// avoid on the dispatcher poll loop. Operators running Redis
-    /// can read the aggregate `floria_retry_queue_depth` gauge AND
-    /// reconstruct provider deltas from `floria_notify_retry_*_total`
-    /// counters.
-    pub fn pending_breakdown_by_provider(&self) -> std::collections::HashMap<String, usize> {
-        match &self.backend {
-            Backend::Memory(backend) => {
-                let guard = backend
-                    .pending
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut counts: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                for entry in guard.iter() {
-                    *counts.entry(entry.0.pushkin.clone()).or_default() += 1;
-                }
-                counts
-            }
-            Backend::Redis(_) => std::collections::HashMap::new(),
-        }
-    }
-
-    pub fn dead_letter_snapshot(&self, limit: usize) -> Vec<RetryEnvelope> {
-        match &self.backend {
-            Backend::Memory(backend) => backend.dead_letter_snapshot(limit),
-            Backend::Redis(backend) => backend.dead_letter_snapshot(limit),
-        }
-    }
-
-    /// Async-safe [`Self::dead_letter_snapshot`]: the in-memory ring is
-    /// read inline (lock-bounded, non-blocking) while the Redis backend
-    /// — which opens a blocking connection and runs a blocking `LRANGE`
-    /// — is offloaded to `spawn_blocking` so the operator route never
-    /// stalls a tokio worker thread (FLO-02-002).
-    pub async fn dead_letter_snapshot_async(
-        self: &std::sync::Arc<Self>,
-        limit: usize,
-    ) -> Vec<RetryEnvelope> {
-        queue_operation(self, move |queue| queue.dead_letter_snapshot(limit))
+        let s = s.clone();
+        self.run(move |pg| pg.decide(&s, plan.as_ref().map(|(r, j)| (r, j.as_slice()))))
             .await
-            .unwrap_or_default()
     }
-
-    /// Compute the next retry timestamp for an envelope that should
-    /// be re-enqueued, applying exponential backoff capped by
-    /// `max_backoff` and adding the shared policy's 0–20% jitter so a
-    /// stampede of clients hitting the same provider does not synchronise
-    /// retries.
+    pub(crate) async fn status(
+        self: &Arc<Self>,
+        hash: String,
+    ) -> Result<Option<PushNotifyHttpResponse>> {
+        self.run(move |pg| pg.status(&hash)).await
+    }
+    pub async fn dead_letter_snapshot_async(
+        self: &Arc<Self>,
+        limit: usize,
+    ) -> Result<Vec<RetryEnvelope>> {
+        #[cfg(test)]
+        if let Backend::Memory(_) = &self.backend {
+            return Ok(self.dead_letter_snapshot(limit));
+        }
+        self.run(move |pg| pg.dead(limit as i64)).await
+    }
+    async fn claim(self: &Arc<Self>) -> Result<Option<Claim>> {
+        #[cfg(test)]
+        if let Backend::Memory(m) = &self.backend {
+            let mut m = m.lock().unwrap();
+            return Ok(m
+                .jobs
+                .iter()
+                .position(|j| j.retry_at_unix_ms <= now_unix_ms())
+                .map(|i| Claim {
+                    id: 0,
+                    lease: 0,
+                    job: m.jobs.remove(i),
+                }));
+        }
+        self.run(Store::claim).await
+    }
+    async fn settle(self: &Arc<Self>, mut claim: Claim, action: Action) -> Result<bool> {
+        if let Action::Wait(d) = action {
+            claim.job.retry_at_unix_ms = now_unix_ms().saturating_add(d.as_millis() as u64)
+        }
+        #[cfg(test)]
+        if let Backend::Memory(_) = &self.backend {
+            match action {
+                Action::Delivered => (),
+                Action::Dead => self.dead_letter(claim.job),
+                Action::Wait(_) => self.enqueue(claim.job),
+            }
+            return Ok(true);
+        }
+        self.run(move |pg| pg.settle(&claim, action)).await
+    }
     pub fn next_retry_at(&self, attempts: u32) -> Duration {
         let policy = RetryPolicy::exponential(self.config.default_backoff, self.config.max_backoff);
         let mut jitter = Jitter::from_seed(rand::rng().random());
         policy.delay(attempts, &mut jitter)
-    }
-}
-
-impl MemoryQueue {
-    fn enqueue(&self, envelope: RetryEnvelope) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        pending.push(MemoryEntry(envelope));
-    }
-
-    fn dequeue_due(&self, limit: usize) -> Vec<RetryEnvelope> {
-        let now = now_unix_ms();
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut due = Vec::new();
-        while due.len() < limit {
-            match pending.peek() {
-                Some(MemoryEntry(envelope)) if envelope.retry_at_unix_ms <= now => {
-                    if let Some(MemoryEntry(envelope)) = pending.pop() {
-                        due.push(envelope);
-                    }
-                }
-                _ => break,
-            }
-        }
-        due
-    }
-
-    fn push_dead_letter(&self, envelope: RetryEnvelope, capacity: usize) {
-        let mut dead = self
-            .dead_letter
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if dead.len() >= capacity.max(1) {
-            dead.pop_front();
-        }
-        dead.push_back(envelope);
-    }
-
-    fn dead_letter_snapshot(&self, limit: usize) -> Vec<RetryEnvelope> {
-        let dead = self
-            .dead_letter
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        dead.iter().rev().take(limit).cloned().collect()
-    }
-}
-
-impl RedisQueue {
-    fn ready(&self) -> Result<()> {
-        self.pool.ready()
-    }
-
-    fn enqueue(&self, envelope: RetryEnvelope) {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to enqueue retry on Redis; dropping envelope");
-                return;
-            }
-        };
-        let key = self.pending_key();
-        let payload = match self.serialize_envelope(&envelope) {
-            Ok(payload) => payload,
-            Err(error) => {
-                tracing::warn!(error = %error, "failed to serialize/encrypt retry envelope");
-                return;
-            }
-        };
-        let result: redis::RedisResult<()> =
-            connection.zadd(&key, payload, envelope.retry_at_unix_ms);
-        if let Err(error) = result {
-            tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to enqueue retry on Redis");
-        }
-    }
-
-    fn serialize_envelope(&self, envelope: &RetryEnvelope) -> Result<String> {
-        let json = serde_json::to_string(envelope).context("serialize retry envelope")?;
-        match &self.cipher {
-            Some(cipher) => cipher.encrypt(json.as_bytes()),
-            None => Ok(json),
-        }
-    }
-
-    fn deserialize_envelope(&self, payload: &str) -> Result<RetryEnvelope> {
-        let bytes = match &self.cipher {
-            Some(cipher) => cipher.open(payload)?,
-            None => payload.as_bytes().to_vec(),
-        };
-        serde_json::from_slice(&bytes).context("deserialize retry envelope")
-    }
-
-    fn dequeue_due(&self, limit: usize) -> Vec<RetryEnvelope> {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to read retries from Redis");
-                return Vec::new();
-            }
-        };
-        let key = self.pending_key();
-        let now = now_unix_ms();
-        let candidates: redis::RedisResult<Vec<String>> = redis::cmd("ZRANGEBYSCORE")
-            .arg(&key)
-            .arg(0)
-            .arg(now)
-            .arg("LIMIT")
-            .arg(0)
-            .arg(limit as i64)
-            .query(&mut connection);
-        let payloads = match candidates {
-            Ok(payloads) => payloads,
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to ZRANGEBYSCORE retries");
-                return Vec::new();
-            }
-        };
-        let mut envelopes = Vec::new();
-        for payload in payloads {
-            // Best-effort claim: ZREM returns 1 if we won the race.
-            let removed: redis::RedisResult<i64> = connection.zrem(&key, &payload);
-            if !matches!(removed, Ok(1)) {
-                continue;
-            }
-            match self.deserialize_envelope(&payload) {
-                Ok(envelope) => envelopes.push(envelope),
-                Err(error) => {
-                    tracing::warn!(error = %error, "failed to deserialize Redis retry envelope, dropping");
-                }
-            }
-        }
-        envelopes
-    }
-
-    fn push_dead_letter(&self, envelope: RetryEnvelope) {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to write dead-letter to Redis");
-                return;
-            }
-        };
-        let key = self.dead_letter_key();
-        let payload = match self.serialize_envelope(&envelope) {
-            Ok(payload) => payload,
-            Err(error) => {
-                tracing::warn!(error = %error, "failed to serialize/encrypt dead-letter envelope");
-                return;
-            }
-        };
-        let result: redis::RedisResult<()> = redis::pipe()
-            .cmd("LPUSH")
-            .arg(&key)
-            .arg(&payload)
-            .ignore()
-            .cmd("LTRIM")
-            .arg(&key)
-            .arg(0)
-            .arg(self.dead_letter_capacity.max(1) as i64 - 1)
-            .ignore()
-            .query(&mut connection);
-        if let Err(error) = result {
-            tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to write dead-letter on Redis");
-        }
-    }
-
-    fn pending_len(&self) -> Result<i64> {
-        let mut connection = self.connection()?;
-        connection
-            .zcard(self.pending_key())
-            .context("failed to ZCARD retry pending")
-    }
-
-    fn dead_letter_snapshot(&self, limit: usize) -> Vec<RetryEnvelope> {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to read dead-letter from Redis");
-                return Vec::new();
-            }
-        };
-        let key = self.dead_letter_key();
-        let payloads: redis::RedisResult<Vec<String>> =
-            connection.lrange(&key, 0, limit as isize - 1);
-        match payloads {
-            Ok(payloads) => payloads
-                .into_iter()
-                .filter_map(|payload| self.deserialize_envelope(&payload).ok())
-                .collect(),
-            Err(error) => {
-                tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to read dead-letter snapshot");
-                Vec::new()
-            }
-        }
-    }
-
-    fn connection(&self) -> Result<RedisConnection> {
-        self.pool.connection()
-    }
-
-    fn pending_key(&self) -> String {
-        format!("{}:retry:pending", self.key_prefix)
-    }
-
-    fn dead_letter_key(&self) -> String {
-        format!("{}:retry:dead_letter", self.key_prefix)
     }
 }
 
@@ -714,239 +352,222 @@ fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-async fn queue_operation<T>(
-    queue: &std::sync::Arc<RetryQueue>,
-    operation: impl FnOnce(&RetryQueue) -> T + Send + 'static,
-) -> Option<T>
-where
-    T: Send + 'static,
-{
-    if queue.uses_blocking_io() {
-        let queue = queue.clone();
-        tokio::task::spawn_blocking(move || operation(&queue))
-            .await
-            .map(Some)
-            .unwrap_or_else(|error| {
-                tracing::warn!(error = %error, "retry queue blocking operation task failed");
-                None
-            })
+const CIRCUIT_BREAKER_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+fn circuit_breaker_key(
+    pushkin: &str,
+    notification: &PushNotificationEnvelope,
+) -> crate::circuit_breaker::BreakerKey {
+    crate::circuit_breaker::BreakerKey::new(
+        pushkin,
+        notification
+            .realm_route_token()
+            .or_else(|| notification.realm_id()),
+        notification.scope_route_token(),
+    )
+}
+
+fn circuit_breaker_scope(notification: &PushNotificationEnvelope) -> (&'static str, Option<&str>) {
+    if notification.scope_route_token().is_some() {
+        ("scope", None)
     } else {
-        Some(operation(queue))
+        ("realm", notification.realm_id())
     }
 }
 
-async fn pending_len_for_worker(queue: &std::sync::Arc<RetryQueue>) -> usize {
-    queue_operation(queue, RetryQueue::pending_len)
-        .await
-        .unwrap_or(0)
-}
-
-async fn dequeue_due_for_worker(
-    queue: &std::sync::Arc<RetryQueue>,
-    batch_item_count: usize,
-) -> Vec<RetryEnvelope> {
-    queue_operation(queue, move |queue| queue.dequeue_due(batch_item_count))
-        .await
-        .unwrap_or_default()
-}
-
-async fn enqueue_for_worker(queue: &std::sync::Arc<RetryQueue>, envelope: RetryEnvelope) {
-    let _ = queue_operation(queue, move |queue| queue.enqueue(envelope)).await;
-}
-
-async fn dead_letter_for_worker(queue: &std::sync::Arc<RetryQueue>, envelope: RetryEnvelope) {
-    let _ = queue_operation(queue, move |queue| queue.dead_letter(envelope)).await;
-}
-
-/// Background-worker entry point. Drains due envelopes, re-dispatches
-/// each through the registry, and either re-enqueues (with
-/// exponential backoff) or dead-letters when `max_attempt_count` is hit.
-///
-/// The worker exits cleanly when `shutdown.recv().is_err()` (sender
-/// dropped) or after observing a single shutdown notification.
-#[derive(Clone, Debug)]
 pub struct RetryWorkerConfig {
-    pub gateway_url: String,
     pub poll_interval: Duration,
     pub batch_item_count: usize,
 }
 
 pub async fn run_worker(
-    queue: std::sync::Arc<RetryQueue>,
-    registry: std::sync::Arc<crate::pushkin::PushkinRegistry>,
-    registrations: std::sync::Arc<crate::registrations::RegistrationDirectory>,
-    registration_handoff: Option<
-        std::sync::Arc<crate::registration_handoff::RegistrationHandoffStore>,
-    >,
+    queue: Arc<RetryQueue>,
+    state: Arc<crate::AppState>,
     config: RetryWorkerConfig,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
-    use std::time::Instant;
-
-    use crate::error::DispatchError;
-    use crate::models::NotificationContext;
-
+    let mut last_sample = None;
     loop {
-        if shutdown.has_changed().unwrap_or(false) && *shutdown.borrow() {
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
             break;
         }
-        // Surface the pending queue depth on each loop so the
-        // `floria_retry_queue_depth` gauge tracks the live backlog
-        // rather than only the most recent enqueue. Cheap for memory
-        // backends and a single ZCARD/EXISTS on Redis.
-        crate::metrics::set_retry_queue_depth(pending_len_for_worker(&queue).await as i64);
-        // P5 — labelled breakdown. Memory backend reports exact
-        // per-provider counts; Redis backend returns an empty map
-        // (and the labelled metric simply stops getting updated for
-        // that interval — operators read the aggregate gauge instead).
-        // Provider totals aggregate Realm deliveries across destinations.
-        for (provider, depth) in queue.pending_breakdown_by_provider() {
-            crate::metrics::set_notify_retry_queue_depth_labelled(
-                &provider,
-                "realm",
-                None,
-                depth as i64,
-            );
-        }
-        let due = dequeue_due_for_worker(&queue, config.batch_item_count.max(1)).await;
-        if due.is_empty() {
-            tokio::select! {
-                _ = tokio::time::sleep(config.poll_interval) => {}
-                _ = shutdown.changed() => break,
+        if queue.backend_name() == "postgres"
+            && last_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
+        {
+            last_sample = Some(Instant::now());
+            let capacity = queue.config.dead_letter_capacity as i64;
+            match queue.run(move |pg| pg.maintain(capacity)).await {
+                Ok(depth) => crate::metrics::set_retry_queue_depth(depth),
+                Err(error) => tracing::warn!(%error,"notify maintenance failed"),
             }
-            continue;
         }
-        for envelope in due {
-            let (Some(target), [requested]) = (
-                envelope.notification.push_target_id.as_ref(),
-                envelope.notification.devices.as_slice(),
-            ) else {
-                dead_letter_for_worker(&queue, envelope).await;
-                continue;
+        let mut processed = 0;
+        for _ in 0..config.batch_item_count.max(1) {
+            if *shutdown.borrow() {
+                return;
+            }
+            let mut claim = match queue.claim().await {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::error!(%error,"notify claim failed");
+                    break;
+                }
             };
-            let device = match crate::resolve_registration(
-                registrations.as_ref(),
-                registration_handoff.as_deref(),
-                &config.gateway_url,
-                &envelope.source_id,
-                target,
-                &requested.device_id,
+            // Claim one at a time so a slow provider cannot exhaust another device's lease.
+            let action = match tokio::time::timeout(
+                Duration::from_secs(90),
+                deliver(&queue, &state, &mut claim.job),
             )
             .await
             {
-                Ok(Some(device)) => device,
-                Ok(None) => {
-                    crate::metrics::notify_dead_letter(&envelope.pushkin, "registration_unknown");
-                    dead_letter_for_worker(&queue, envelope).await;
-                    continue;
+                Ok(a) => a,
+                Err(_) => {
+                    claim.job.last_error = "provider result unknown".into();
+                    Action::Wait(queue.config.default_backoff)
                 }
+            };
+            let id = claim.id;
+            match queue.settle(claim, action).await {
+                Ok(true) => processed += 1,
+                Ok(false) => tracing::warn!(id, "expired notify claim"),
                 Err(error) => {
-                    tracing::warn!(%error, "registration store unavailable during retry");
-                    let mut retry = envelope;
-                    retry.retry_at_unix_ms = now_unix_ms()
-                        .saturating_add(queue.config().default_backoff.as_millis() as u64);
-                    queue.enqueue_async(retry).await;
-                    continue;
-                }
-            };
-            let Some(app_id) = device.app_id.as_deref() else {
-                dead_letter_for_worker(&queue, envelope).await;
-                continue;
-            };
-            let pushkins = registry.find_pushkins(app_id);
-            let pushkin = match pushkins
-                .iter()
-                .find(|candidate| candidate.name() == envelope.pushkin)
-            {
-                Some(pushkin) => pushkin.clone(),
-                None => {
-                    tracing::warn!(
-                        pushkin = %envelope.pushkin,
-                        app_id = %app_id,
-                        request_id = %envelope.request_id,
-                        "dead-lettering retry: pushkin no longer registered"
-                    );
-                    crate::metrics::notify_dead_letter(&envelope.pushkin, "pushkin_unregistered");
-                    dead_letter_for_worker(&queue, envelope).await;
-                    continue;
-                }
-            };
-
-            let notification = &envelope.notification;
-            let context = NotificationContext {
-                request_id: envelope.request_id.clone(),
-                start_time: Instant::now(),
-                allow_plaintext_metadata: false,
-            };
-            match pushkin
-                .dispatch_notification(notification, &device, &context)
-                .await
-            {
-                Ok(rejected) if rejected.is_empty() => {
-                    crate::metrics::notify_retry_replayed(&envelope.pushkin, "delivered");
-                }
-                Ok(rejected) => {
-                    let current_route_rejected = rejected
-                        .iter()
-                        .any(|push_key| push_key == device.push_key.as_str());
-                    if current_route_rejected
-                        && let Some(store) = registration_handoff.as_deref()
-                        && let Err(error) = store
-                            .terminalize_provider_invalidation(&envelope.source_id, &device)
-                            .await
-                    {
-                        tracing::warn!(
-                            %error,
-                            request_id = %envelope.request_id,
-                            registration_id = %device.registration_id,
-                            "failed to durably tombstone provider-invalid registration during retry"
-                        );
-                        let mut retry = envelope;
-                        retry.retry_at_unix_ms = now_unix_ms()
-                            .saturating_add(queue.config().default_backoff.as_millis() as u64);
-                        retry.last_error =
-                            "registration invalidation persistence failed".to_owned();
-                        crate::metrics::notify_retry_replayed(&retry.pushkin, "retry");
-                        enqueue_for_worker(&queue, retry).await;
-                        continue;
-                    }
-                    crate::metrics::notify_retry_replayed(&envelope.pushkin, "rejected");
-                    dead_letter_for_worker(&queue, envelope).await;
-                }
-                Err(DispatchError::Temporary { retry_after, .. }) => {
-                    let next_attempt = envelope.attempts.saturating_add(1);
-                    if next_attempt >= queue.config().max_attempt_count {
-                        crate::metrics::notify_dead_letter(&envelope.pushkin, "max_attempt_count");
-                        crate::metrics::notify_retry_replayed(&envelope.pushkin, "dead_letter");
-                        dead_letter_for_worker(&queue, envelope.with_attempt(next_attempt)).await;
-                    } else {
-                        let backoff =
-                            retry_after.unwrap_or_else(|| queue.next_retry_at(next_attempt));
-                        let mut next = envelope.clone().with_attempt(next_attempt);
-                        next.retry_at_unix_ms = now_unix_ms()
-                            .saturating_add(u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX));
-                        crate::metrics::notify_retry_replayed(&envelope.pushkin, "retry");
-                        enqueue_for_worker(&queue, next).await;
-                    }
-                }
-                Err(error) => {
-                    crate::metrics::notify_retry_replayed(&envelope.pushkin, "remote_error");
-                    crate::metrics::notify_dead_letter(&envelope.pushkin, "permanent_error");
-                    let mut envelope = envelope;
-                    envelope.last_error = error.safe_summary().to_owned();
-                    dead_letter_for_worker(&queue, envelope).await;
+                    tracing::error!(%error,id,"notify confirmation failed");
+                    break;
                 }
             }
+        }
+        if processed < config.batch_item_count.max(1) {
+            tokio::select! {_=tokio::time::sleep(config.poll_interval)=>{},_=shutdown.changed()=>break}
         }
     }
 }
 
+async fn deliver(queue: &RetryQueue, state: &crate::AppState, job: &mut RetryEnvelope) -> Action {
+    use crate::error::DispatchError;
+    use crate::metrics;
+    let notification = &job.notification;
+    let (Some(target), [requested]) = (
+        notification.push_target_id.as_ref(),
+        notification.devices.as_slice(),
+    ) else {
+        return Action::Dead;
+    };
+    let key = circuit_breaker_key(&job.pushkin, notification);
+    if state
+        .circuit_breaker
+        .as_ref()
+        .is_some_and(|b| b.is_open(&key))
+    {
+        return Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER);
+    }
+
+    let device = match state
+        .resolve_registration(&job.source_id, target, &requested.device_id)
+        .await
+    {
+        Ok(Some(d))
+            if d.registration_id.as_str() == job.registration_id
+                && (!job.allow_plaintext_metadata || d.visible_notification_opt_in) =>
+        {
+            d
+        }
+        Ok(_) => {
+            job.last_error = "registration no longer current".into();
+            metrics::notify_dead_letter(&job.pushkin, "registration_unknown");
+            return Action::Dead;
+        }
+        Err(_) => return Action::Wait(queue.config.default_backoff),
+    };
+    let app_id = device.app_id.as_deref().unwrap_or_default();
+    let candidates = state.registry.find_pushkins(app_id);
+    let [pushkin] = candidates.as_slice() else {
+        return Action::Dead;
+    };
+    if pushkin.name() != job.pushkin {
+        return Action::Dead;
+    }
+    let context = NotificationContext {
+        request_id: job.request_id.clone(),
+        start_time: Instant::now(),
+        allow_plaintext_metadata: job.allow_plaintext_metadata,
+    };
+    let result = pushkin
+        .dispatch_notification(notification, &device, &context)
+        .await;
+    if let Some(b) = &state.circuit_breaker {
+        let open = if result.is_ok() {
+            b.record_success(&key);
+            false
+        } else {
+            b.record_failure(&key)
+        };
+        let (kind, id) = circuit_breaker_scope(notification);
+        metrics::set_circuit_breaker_state(pushkin.name(), kind, id, if open { 2 } else { 0 });
+    }
+    let action = match result {
+        Ok(rejected) if rejected.is_empty() => Action::Delivered,
+        Ok(rejected) => {
+            if rejected
+                .iter()
+                .any(|token| token == device.push_key.as_str())
+                && let Some(store) = &state.registration_handoff
+                && store
+                    .terminalize_provider_invalidation(&job.source_id, &device)
+                    .await
+                    .is_err()
+            {
+                job.last_error = "registration invalidation persistence failed".into();
+                return Action::Wait(queue.config.default_backoff);
+            }
+            job.last_error = "provider rejected device".into();
+            Action::Dead
+        }
+        Err(error) => {
+            job.last_error = error.safe_summary().to_owned();
+            job.attempts = job.attempts.saturating_add(1);
+            match error {
+                DispatchError::Temporary { retry_after, .. }
+                    if job.attempts < queue.config.max_attempt_count =>
+                {
+                    Action::Wait(
+                        retry_after.unwrap_or_else(|| queue.next_retry_at(job.attempts - 1)),
+                    )
+                }
+                _ => Action::Dead,
+            }
+        }
+    };
+    let outcome = match action {
+        Action::Delivered => "delivered",
+        Action::Wait(_) => "retry",
+        Action::Dead => "dead_letter",
+    };
+    if matches!(action, Action::Wait(_)) {
+        metrics::notify_retry_enqueued(&job.pushkin);
+    }
+    if matches!(action, Action::Dead) {
+        metrics::notify_dead_letter(&job.pushkin, "provider_failure");
+    }
+    crate::service::record_delivery(
+        notification,
+        pushkin.name(),
+        match action {
+            Action::Delivered => "accepted",
+            Action::Dead => "rejected",
+            Action::Wait(_) => "retryable",
+        },
+    );
+    metrics::notify_retry_replayed(&job.pushkin, outcome);
+    metrics::observe_pushkin_dispatch(pushkin.name(), outcome, context.start_time.elapsed());
+    metrics::notify_delivery_outcome_by_app(app_id, outcome, 1);
+    action
+}
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
 
     use arkret_models_integration::{
         PushNotificationEnvelope, PushRegistrationHandoffRequestBody, PushRegistrationRecord,
@@ -1079,13 +700,13 @@ mod tests {
         )])));
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(async move {
+            let mut state = crate::AppState::new(registry);
+            state.registration_handoff = Some(store);
+            state.public_base_url = "https://gateway.example/".into();
             run_worker(
                 queue,
-                registry,
-                Arc::new(crate::registrations::RegistrationDirectory::default()),
-                Some(store),
+                Arc::new(state),
                 RetryWorkerConfig {
-                    gateway_url: "https://gateway.example/".to_owned(),
                     poll_interval: Duration::from_millis(5),
                     batch_item_count: 1,
                 },
@@ -1099,17 +720,20 @@ mod tests {
     async fn drain_one_handoff_retry(
         store: Arc<crate::registration_handoff::RegistrationHandoffStore>,
         source: arkret_wire::DidCoreId,
+        registration_id: &str,
         expect_dispatches: usize,
     ) -> (usize, usize) {
         let queue = Arc::new(RetryQueue::memory(RetryQueueConfig::default()));
-        queue.enqueue(RetryEnvelope::new(
+        let mut job = RetryEnvelope::new(
             "handoff-retry",
             "org.arkret.fixture",
             source,
             test_notification(),
             Duration::ZERO,
             "push provider temporary failure",
-        ));
+        );
+        job.registration_id = registration_id.to_owned();
+        queue.enqueue(job);
         let calls = Arc::new(AtomicUsize::new(0));
         let registry = Arc::new(crate::pushkin::PushkinRegistry::new(HashMap::from([(
             "org.arkret.fixture".to_owned(),
@@ -1120,13 +744,13 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let worker_queue = queue.clone();
         let handle = tokio::spawn(async move {
+            let mut state = crate::AppState::new(registry);
+            state.registration_handoff = Some(store);
+            state.public_base_url = "https://gateway.example/".into();
             run_worker(
                 worker_queue,
-                registry,
-                Arc::new(crate::registrations::RegistrationDirectory::default()),
-                Some(store),
+                Arc::new(state),
                 RetryWorkerConfig {
-                    gateway_url: "https://gateway.example/".to_owned(),
                     poll_interval: Duration::from_millis(5),
                     batch_item_count: 1,
                 },
@@ -1200,7 +824,13 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            drain_one_handoff_retry(store.clone(), source.clone(), 1).await,
+            drain_one_handoff_retry(
+                store.clone(),
+                source.clone(),
+                request.registration_id().as_str(),
+                1
+            )
+            .await,
             (1, 0),
             "an active exact-tenant handoff retry must reach the provider"
         );
@@ -1211,7 +841,13 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(
-            drain_one_handoff_retry(store.clone(), other_source, 0).await,
+            drain_one_handoff_retry(
+                store.clone(),
+                other_source,
+                request.registration_id().as_str(),
+                0
+            )
+            .await,
             (0, 1),
             "a different source Station must not resolve the provider route"
         );
@@ -1226,7 +862,7 @@ mod tests {
             .unwrap();
         store.apply(source.clone(), gateway, revoked).await.unwrap();
         assert_eq!(
-            drain_one_handoff_retry(store, source, 0).await,
+            drain_one_handoff_retry(store, source, request.registration_id().as_str(), 0).await,
             (0, 1),
             "a revoked route must be rejected before provider dispatch"
         );
@@ -1253,14 +889,16 @@ mod tests {
             .unwrap();
 
         let queue = Arc::new(RetryQueue::memory(RetryQueueConfig::default()));
-        queue.enqueue(RetryEnvelope::new(
+        let mut job = RetryEnvelope::new(
             "handoff-provider-rejection",
             "org.arkret.fixture",
             source.clone(),
             test_notification(),
             Duration::ZERO,
             "push provider temporary failure",
-        ));
+        );
+        job.registration_id = request.registration_id().as_str().to_owned();
+        queue.enqueue(job);
         let calls = Arc::new(AtomicUsize::new(0));
         let (shutdown_tx, handle) = spawn_handoff_retry_worker(
             queue.clone(),
@@ -1318,14 +956,16 @@ mod tests {
             .unwrap();
 
         let queue = Arc::new(RetryQueue::memory(RetryQueueConfig::default()));
-        queue.enqueue(RetryEnvelope::new(
+        let mut job = RetryEnvelope::new(
             "handoff-stale-rejection",
             "org.arkret.fixture",
             source.clone(),
             test_notification(),
             Duration::ZERO,
             "push provider temporary failure",
-        ));
+        );
+        job.registration_id = predecessor.registration_id().as_str().to_owned();
+        queue.enqueue(job);
         let started = Arc::new(tokio::sync::Semaphore::new(0));
         let release = Arc::new(tokio::sync::Notify::new());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1397,21 +1037,26 @@ mod tests {
             "storage-failure-provider-secret",
             None,
         );
-        store.apply(source.clone(), gateway, request).await.unwrap();
+        store
+            .apply(source.clone(), gateway, request.clone())
+            .await
+            .unwrap();
 
         let queue = Arc::new(RetryQueue::memory(RetryQueueConfig {
             default_backoff: Duration::from_secs(60),
             max_backoff: Duration::from_secs(60),
             ..RetryQueueConfig::default()
         }));
-        queue.enqueue(RetryEnvelope::new(
+        let mut job = RetryEnvelope::new(
             "handoff-storage-failure",
             "org.arkret.fixture",
             source,
             test_notification(),
             Duration::ZERO,
             "push provider temporary failure",
-        ));
+        );
+        job.registration_id = request.registration_id().as_str().to_owned();
+        queue.enqueue(job);
         let started = Arc::new(tokio::sync::Semaphore::new(0));
         let release = Arc::new(tokio::sync::Notify::new());
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1456,70 +1101,102 @@ mod tests {
         assert!(queue.dead_letter_snapshot(10).is_empty());
     }
 
-    #[test]
-    fn dead_letters_after_max_attempts() {
-        let queue = RetryQueue::memory(RetryQueueConfig {
-            max_attempt_count: 2,
-            ..RetryQueueConfig::default()
-        });
-        queue.enqueue(
-            RetryEnvelope::new(
-                "req",
-                "apns",
-                arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-                test_notification(),
-                Duration::ZERO,
-                "boom",
+    #[tokio::test]
+    async fn postgres_atomic_takeover_replay_and_lease_recovery() {
+        let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap();
+        let namespace = uuid::Uuid::new_v4().to_string();
+        let open = || {
+            RetryQueue::postgres(
+                Default::default(),
+                url.clone(),
+                namespace.clone(),
+                RetryQueueCipher::new(b"test-key"),
             )
-            .with_attempt(1),
-        );
-        queue.enqueue(
-            RetryEnvelope::new(
-                "req",
-                "apns",
-                arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-                test_notification(),
-                Duration::ZERO,
-                "boom",
-            )
-            .with_attempt(2),
-        );
-
-        // First entry is still pending, second one short-circuits to
-        // the dead-letter ring because attempts >= max_attempt_count.
-        thread::sleep(Duration::from_millis(5));
-        let due = queue.dequeue_due(10);
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].attempts, 1);
-        let dl = queue.dead_letter_snapshot(10);
-        assert_eq!(dl.len(), 1);
-        assert_eq!(dl[0].attempts, 2);
-    }
-
-    #[test]
-    fn dequeue_returns_only_due_entries() {
-        let queue = RetryQueue::memory(RetryQueueConfig::default());
-        queue.enqueue(RetryEnvelope::new(
+        };
+        let a = Arc::new(open().await.unwrap());
+        let b = Arc::new(open().await.unwrap());
+        let s = Submission {
+            key: "key".into(),
+            key_hash: "hash".into(),
+            fingerprint: "body".into(),
+        };
+        let job = RetryEnvelope::new(
             "req",
-            "apns",
+            "test",
             arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
             test_notification(),
             Duration::ZERO,
-            "boom",
-        ));
-        queue.enqueue(RetryEnvelope::new(
+            "",
+        );
+        let mut second = job.clone();
+        second.notification.devices[0].device_id = serde_json::from_value(serde_json::json!(
+            "ak:device:0196419b-0000-7000-8000-000000000002"
+        ))
+        .unwrap();
+        let response = PushNotifyHttpResponse::new(
             "req",
-            "apns",
-            arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap(),
-            test_notification(),
-            Duration::from_secs(3600),
-            "boom",
+            job.notification.push_target_id.clone().unwrap(),
+            [&job, &second]
+                .map(|j| {
+                    arkret_models_integration::PushGatewaySubmissionOutcome::accepted(
+                        j.notification.devices[0].device_id.clone(),
+                    )
+                })
+                .to_vec(),
+        );
+        // Fail the second INSERT. No receipt or partial first job may survive.
+        assert!(
+            a.decide(&s, Some((response.clone(), vec![job.clone(), job.clone()])))
+                .await
+                .is_err()
+        );
+        assert!(matches!(b.decide(&s, None).await.unwrap(), Decision::New));
+        assert!(b.claim().await.unwrap().is_none());
+        let plan = || Some((response.clone(), vec![job.clone(), second.clone()]));
+        let (x, y) = tokio::join!(a.decide(&s, plan()), b.decide(&s, plan()));
+        match (x.unwrap(), y.unwrap()) {
+            (Decision::New, Decision::Replay(r)) | (Decision::Replay(r), Decision::New) => {
+                assert_eq!(r, response)
+            }
+            other => panic!("{other:?}"),
+        }
+        let conflict = Submission {
+            fingerprint: "another".into(),
+            ..s.clone()
+        };
+        assert!(matches!(
+            b.decide(&conflict, plan()).await.unwrap(),
+            Decision::Conflict
         ));
-
-        thread::sleep(Duration::from_millis(2));
-        let due = queue.dequeue_due(10);
-        assert_eq!(due.len(), 1);
-        assert_eq!(queue.pending_len(), 1);
+        let first = a.claim().await.unwrap().unwrap();
+        let stale = a.claim().await.unwrap().unwrap();
+        assert!(b.claim().await.unwrap().is_none());
+        assert!(a.settle(first, Action::Delivered).await.unwrap());
+        drop(a);
+        drop(b);
+        let c = Arc::new(open().await.unwrap());
+        assert!(matches!(c.decide(&s,None).await.unwrap(),Decision::Replay(r) if r==response));
+        c.run(|pg| pg.expire_for_test(false)).await.unwrap();
+        let recovered = c.claim().await.unwrap().unwrap();
+        assert_eq!(stale.id, recovered.id);
+        assert!(!c.settle(stale, Action::Delivered).await.unwrap());
+        assert!(
+            c.settle(recovered, Action::Wait(Duration::ZERO))
+                .await
+                .unwrap()
+        );
+        let last = c.claim().await.unwrap().unwrap();
+        assert!(c.settle(last, Action::Dead).await.unwrap());
+        assert_eq!(c.dead_letter_snapshot_async(2).await.unwrap().len(), 1);
+        let other = Submission {
+            key: "key-2".into(),
+            ..s.clone()
+        };
+        c.decide(&other, plan()).await.unwrap();
+        c.run(|pg| pg.expire_for_test(true)).await.unwrap();
+        assert!(c.claim().await.unwrap().is_none());
+        assert!(c.claim().await.unwrap().is_none());
+        c.run(|pg| pg.check_quarantine_and_cleanup()).await.unwrap();
     }
 
     #[test]
@@ -1535,46 +1212,6 @@ mod tests {
         assert!(
             backoff >= Duration::from_millis(60_000) && backoff <= Duration::from_millis(72_000),
             "backoff {backoff:?} outside expected jitter window"
-        );
-    }
-
-    #[test]
-    fn redis_backend_requires_valid_url() {
-        let error = RetryQueue::redis_with_cipher(
-            RetryQueueConfig::default(),
-            "://bad-url",
-            "floria",
-            None,
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("invalid notify_retry_queue redis_url"));
-    }
-
-    #[test]
-    fn deadletter_pg_overlay_rejects_unsafe_table_identifier() {
-        // SqlTableName parsing must reject anything outside [A-Za-z0-9_]
-        // (plus an optional schema-qualifier dot). This is the only
-        // path that touches a string-formatted SQL table name, so the
-        // rejection is the load-bearing check against SQLi.
-        let err = DeadLetterPgOverlay::new(
-            "postgres://localhost/floria",
-            "floria_retry_dead_letter;drop",
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("must contain only ASCII"), "got {err}");
-    }
-
-    #[test]
-    fn deadletter_pg_overlay_accepts_schema_qualified_table() {
-        let overlay =
-            DeadLetterPgOverlay::new("postgres://localhost/floria", "floria.retry_dead_letter")
-                .expect("schema.table is valid");
-        // SqlTableName quotes both identifiers.
-        assert!(
-            format!("{overlay:?}").contains("floria"),
-            "overlay debug must include the table"
         );
     }
 }

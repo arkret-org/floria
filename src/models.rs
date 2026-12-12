@@ -70,24 +70,6 @@ impl RejectedDevice {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct DeliveryReceipt {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) provider: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) provider_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) push_key_hash: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) retry_after_ms: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) timestamp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) request_id: Option<String>,
-}
-
 pub trait NotificationExt {
     fn scope_title(&self) -> Option<&str>;
     fn realm_route_token(&self) -> Option<&str>;
