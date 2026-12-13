@@ -214,8 +214,7 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
         verified_profiles,
         interop_surfaces: vec![],
         development_mode,
-        rate_limit_policy: Some(arkret_models_discovery::RateLimitPolicy::unspecified()),
-        rate_limit_policy_id: None,
+        rate_limit_policy: arkret_models_discovery::RateLimitPolicy::unspecified(),
         egress_network_policy: Some(
             arkret_models_discovery::EgressNetworkPolicy::deny_private_defaults(),
         ),
