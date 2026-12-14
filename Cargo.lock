@@ -235,6 +235,7 @@ dependencies = [
  "arkret-identifiers",
  "arkret-models-crypto",
  "arkret-models-identity",
+ "arkret-models-kernel",
  "arkret-schema",
  "arkret-wire",
  "chrono",
@@ -308,6 +309,27 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "arkret-models-kernel"
+version = "0.3.0"
+dependencies = [
+ "arkret-canonical",
+ "arkret-identifiers",
+ "arkret-models-crypto",
+ "arkret-models-identity",
+ "arkret-schema",
+ "arkret-wire",
+ "chrono",
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

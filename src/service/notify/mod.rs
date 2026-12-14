@@ -30,7 +30,7 @@ use helpers::{
     request_hash, resolve_idempotency_key,
 };
 use validation::{
-    BLIND_PROFILE_PLAINTEXT_REASON, VISIBLE_DEVICE_OPT_IN_REASON, validate_notification_contract,
+    BLIND_PROFILE_PLAINTEXT_REASON, notification_has_visible_metadata, validate_notification_contract,
     validate_plaintext_identity_metadata,
 };
 
@@ -446,16 +446,13 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     }
 
-    match validate_notification_contract(&notification, &caller, &registrations) {
+    match validate_notification_contract(&notification, &caller) {
         Ok(()) => {}
         // T4.3 — blind profile + plaintext metadata is a precondition
         // violation, not an authorization failure: the caller could
         // still have the right credentials, the request just can't
         // be carried by the blind profile they're scoped to.
-        Err(message)
-            if message.starts_with(BLIND_PROFILE_PLAINTEXT_REASON)
-                || message.starts_with(VISIBLE_DEVICE_OPT_IN_REASON) =>
-        {
+        Err(message) if message.starts_with(BLIND_PROFILE_PLAINTEXT_REASON) => {
             finish_error(
                 res,
                 StatusCode::PRECONDITION_FAILED,
@@ -572,6 +569,8 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
 
     let mut outcomes = Vec::with_capacity(notification.devices.len());
     let mut jobs = Vec::new();
+    let visible_request =
+        caller.allow_plaintext_metadata && notification_has_visible_metadata(&notification);
     let mut rejected = Vec::new();
     let mut template = notification.clone();
     template.devices.clear();
@@ -589,7 +588,9 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         let providers = state.registry.find_pushkins(app);
         let reason = if app.is_empty() || device.push_key().is_none_or(str::is_empty) {
             Some(PushNotifyReasonCode::PushTokenInvalid)
-        } else if providers.len() != 1 {
+        } else if (visible_request && !device.visible_notification_opt_in())
+            || providers.len() != 1
+        {
             Some(PushNotifyReasonCode::UnsupportedProfile)
         } else {
             None

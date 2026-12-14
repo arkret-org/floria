@@ -52,6 +52,9 @@ use retry_queue::RetryQueue;
 pub struct AppState {
     pub registry: Arc<PushkinRegistry>,
     pub public_base_url: String,
+    pub trust_domain: Option<arkret_wire::TrustDomainId>,
+    pub deployment_profiles: Vec<String>,
+    pub pq_hybrid_tls_probe: Option<String>,
     pub audit_sink: Option<Arc<dyn AuditSink>>,
     pub notify_auth: NotifyAuthConfig,
     pub gateway_service_resolution:
@@ -88,6 +91,9 @@ impl AppState {
         Self {
             registry,
             public_base_url: "http://127.0.0.1:5000/".to_owned(),
+            trust_domain: None,
+            deployment_profiles: Vec::new(),
+            pq_hybrid_tls_probe: None,
             audit_sink: None,
             notify_auth: NotifyAuthConfig::default(),
             gateway_service_resolution: None,

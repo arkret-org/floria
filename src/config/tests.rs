@@ -71,6 +71,9 @@ fn keeps_explicit_http_ports() {
         port: 5000,
         bind_addresses: vec!["127.0.0.1:7000".to_owned(), "example.com:7100".to_owned()],
         public_base_url: "http://127.0.0.1:5000/".to_owned(),
+        trust_domain: None,
+        deployment_profiles: Vec::new(),
+        pq_hybrid_tls_probe: None,
         notify_auth: NotifyAuthConfig::default(),
         registration_handoff: RegistrationHandoffConfig::default(),
         registration_sources: Default::default(),
@@ -93,6 +96,9 @@ fn supports_bracketed_ipv6_without_explicit_port() {
         port: 5000,
         bind_addresses: vec!["[::1]".to_owned()],
         public_base_url: "http://127.0.0.1:5000/".to_owned(),
+        trust_domain: None,
+        deployment_profiles: Vec::new(),
+        pq_hybrid_tls_probe: None,
         notify_auth: NotifyAuthConfig::default(),
         registration_handoff: RegistrationHandoffConfig::default(),
         registration_sources: Default::default(),
@@ -300,6 +306,7 @@ apps: {}
 fn production_mode_requires_signed_or_mtls_principal() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.gateway_service_resolution =
@@ -325,6 +332,7 @@ fn production_mode_requires_signed_or_mtls_principal() {
 fn production_mode_rejects_gateway_wide_bearer_tokens() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.gateway_service_resolution =
@@ -352,6 +360,7 @@ fn production_mode_rejects_gateway_wide_bearer_tokens() {
 fn production_mode_rejects_plaintext_service_principal_bearer_tokens() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.gateway_service_resolution =
@@ -381,6 +390,7 @@ fn production_mode_rejects_plaintext_service_principal_bearer_tokens() {
 fn production_mode_rejects_plaintext_for_non_eligible_kind() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.gateway_service_resolution =
@@ -409,6 +419,7 @@ fn production_mode_rejects_plaintext_for_non_eligible_kind() {
 fn production_mode_accepts_signed_eligible_principal() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.gateway_service_resolution =
@@ -542,6 +553,7 @@ apps {
 fn production_mode_requires_complete_gateway_resolution() {
     let mut config = Config::default();
     config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     config.http.notify_auth.production_mode = true;
     let error = config.validate().unwrap_err().to_string();
@@ -549,6 +561,35 @@ fn production_mode_requires_complete_gateway_resolution() {
         error.contains("requires gateway_service_resolution"),
         "{error}"
     );
+}
+
+#[test]
+fn production_mode_requires_trust_domain() {
+    let mut config = Config::default();
+    config.http.public_base_url = "https://push.example.com/".to_owned();
+    config.http.notify_auth.production_mode = true;
+    let error = config.validate().unwrap_err().to_string();
+    assert!(error.contains("http.trust_domain is required"), "{error}");
+}
+
+#[test]
+fn sovereign_profile_requires_valid_pq_tls_deployment_probe() {
+    let mut config = Config::default();
+    config.http.deployment_profiles = vec!["ak.profile.sovereign_deployment.v1".to_owned()];
+    let error = config.validate().unwrap_err().to_string();
+    assert!(
+        error.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"),
+        "{error}"
+    );
+
+    config.http.pq_hybrid_tls_probe = Some("classical-only".to_owned());
+    let invalid = config.validate().unwrap_err().to_string();
+    assert!(invalid.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"), "{invalid}");
+
+    for accepted in ["verified", "x25519mlkem768", "tls13+x25519mlkem768"] {
+        config.http.pq_hybrid_tls_probe = Some(accepted.to_owned());
+        config.validate().unwrap();
+    }
 }
 
 #[test]

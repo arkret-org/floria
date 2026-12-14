@@ -64,6 +64,14 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
     state.provider_timing_bucket =
         std::time::Duration::from_secs(config.http.provider_timing_bucket_seconds);
     state.public_base_url = config.http.public_base_url.clone();
+    state.trust_domain = config
+        .http
+        .trust_domain
+        .as_deref()
+        .map(|raw| arkret_wire::TrustDomainId::new(raw.to_owned()))
+        .transpose()?;
+    state.deployment_profiles = config.http.deployment_profiles.clone();
+    state.pq_hybrid_tls_probe = config.http.pq_hybrid_tls_probe.clone();
     state.internal_auth = config.http.internal_auth.clone();
     if config.http.notify_auth.replay_window_seconds() > 0 {
         let ttl = std::time::Duration::from_secs(config.http.notify_auth.replay_window_seconds());

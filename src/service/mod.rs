@@ -31,6 +31,7 @@ fn notify_route(path: &'static str) -> Router {
 
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::with_hoop(affix_state::inject(state))
+        .hoop(operation_binding_middleware)
         .push(notify_route("_arkret/edge/push/notify"))
         .push(
             Router::with_path("_arkret/edge/push/registrations/apply")
@@ -123,6 +124,35 @@ impl AccessLogger {
             );
         }
     }
+}
+
+#[handler]
+async fn operation_binding_middleware(
+    req: &mut Request,
+    depot: &mut Depot,
+    res: &mut Response,
+    ctrl: &mut FlowCtrl,
+) {
+    let path = req.uri().path();
+    if path.starts_with("/_arkret/")
+        && let Ok(state) = depot.get_typed::<Arc<AppState>>()
+        && let Some(operation) =
+            arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), path)
+        && !server_describe::supports_http_operation(state.as_ref(), operation)
+    {
+        metrics::render_problem(
+            res,
+            StatusCode::NOT_FOUND,
+            arkret_wire::Problem::from_code(
+                arkret_wire::error_codes::ErrorCode::UNRECOGNIZED_ENDPOINT,
+                format!("operation `{}` is not enabled on this service", operation.as_str()),
+            )
+            .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+        );
+        ctrl.skip_rest();
+        return;
+    }
+    ctrl.call_next(req, depot, res).await;
 }
 
 #[cfg(test)]

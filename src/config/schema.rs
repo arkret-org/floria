@@ -77,6 +77,22 @@ fn http_schema() -> Value {
                 "default": "http://127.0.0.1:5000/",
                 "description": "Externally reachable canonical HTTP/JSON base URL advertised by ServiceDescribe; production mode requires https."
             },
+            "trust_domain": {
+                "type": ["string", "null"],
+                "description": "Deployment-scope trust domain (`ak:trust_domain:<id>`) advertised in ServiceDescribe. Required when notify_auth.production_mode is true."
+            },
+            "deployment_profiles": {
+                "oneOf": [
+                    {"type": "string"},
+                    {"type": "array", "items": {"type": "string"}}
+                ],
+                "description": "Optional deployment profile identifiers (for example ak.profile.sovereign_deployment.v1) enforced at startup and readiness."
+            },
+            "pq_hybrid_tls_probe": {
+                "type": ["string", "null"],
+                "enum": ["verified", "x25519mlkem768", "tls13+x25519mlkem768", null],
+                "description": "Deployment probe evidence (also read from ARKRET_PQ_TLS_DEPLOYMENT_PROBE) proving TLS 1.3 X25519MLKEM768 without classical fallback."
+            },
             "notify_auth": notify_auth_schema(),
             "registration_handoff": {
                 "type": "object",

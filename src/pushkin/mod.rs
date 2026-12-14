@@ -316,11 +316,13 @@ fn strip_value_recursive(value: &mut serde_json::Value) {
 /// fields that survive are:
 ///   * `push_target_id` (opaque pseudonym)
 ///   * `wakeup_kind` (closed enum)
-///   * `push_hint` ONLY when it's an allow-listed literal (not l10n_key)
+///   * `push_hint` ONLY when it's an allow-listed literal (or `l10n_key` paired with
+///     `push_hint_l10n_key`)
 ///   * `badge` as a boolean unread indicator, plus bucketed `unread_count`
 pub fn build_blind_routing_data(
     notification: &PushNotificationEnvelope,
 ) -> Map<String, serde_json::Value> {
+    use arkret_models_integration::push_vocab as vocab;
     use arkret_push_policy::blind_payload_sanitizer as sdk;
 
     let mut data = Map::new();
@@ -339,12 +341,28 @@ pub fn build_blind_routing_data(
         );
     }
     if let Some(push_hint) = notification.push_hint.as_deref()
-        && sdk::is_valid_push_hint(push_hint)
+        && !push_hint.starts_with("l10n_key:")
+        && vocab::is_valid_push_hint(push_hint)
     {
-        data.insert(
-            "push_hint".to_owned(),
-            serde_json::Value::String(push_hint.to_owned()),
-        );
+        if push_hint == "l10n_key" {
+            if let Some(l10n_key) = notification.push_hint_l10n_key.as_deref()
+                && vocab::is_valid_push_hint_l10n_key(l10n_key)
+            {
+                data.insert(
+                    "push_hint".to_owned(),
+                    serde_json::Value::String(push_hint.to_owned()),
+                );
+                data.insert(
+                    "push_hint_l10n_key".to_owned(),
+                    serde_json::Value::String(l10n_key.to_owned()),
+                );
+            }
+        } else {
+            data.insert(
+                "push_hint".to_owned(),
+                serde_json::Value::String(push_hint.to_owned()),
+            );
+        }
     }
     data
 }
@@ -488,6 +506,37 @@ mod sanitize_tests {
         assert!(!data.contains_key("sender"));
         assert!(!data.contains_key("strand_title"));
         assert!(!data.contains_key("strand_id"));
+    }
+
+    #[test]
+    fn build_blind_routing_data_preserves_independent_l10n_key_fields() {
+        let notification = PushNotificationEnvelope {
+            push_target_id: Some(
+                arkret_wire::PushTargetId::new(
+                    "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+                )
+                .unwrap(),
+            ),
+            wakeup_kind: Some("message".to_owned()),
+            push_hint: Some("l10n_key".to_owned()),
+            push_hint_l10n_key: Some("notify.new_message".to_owned()),
+            ..Default::default()
+        };
+        let data = build_blind_routing_data(&notification);
+        assert_eq!(data.get("push_hint"), Some(&json!("l10n_key")));
+        assert_eq!(
+            data.get("push_hint_l10n_key"),
+            Some(&json!("notify.new_message"))
+        );
+
+        let legacy = PushNotificationEnvelope {
+            push_hint: Some("l10n_key:legacy_token".to_owned()),
+            push_hint_l10n_key: None,
+            ..notification
+        };
+        let legacy_data = build_blind_routing_data(&legacy);
+        assert!(!legacy_data.contains_key("push_hint"));
+        assert!(!legacy_data.contains_key("push_hint_l10n_key"));
     }
 
     #[test]

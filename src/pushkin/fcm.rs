@@ -309,8 +309,8 @@ impl FcmPushkin {
         //   * The client decrypts a server-side e2ee envelope to learn event/space/sender/body —
         //     the provider wire format only needs to carry the opaque push_target_id + wakeup_kind
         //     so the client knows it has work to pick up.
-        //   * `push_hint` survives ONLY when it's one of the SDK's allow-listed literals (no
-        //     l10n_key:* form that could embed a stable token).
+        //   * `push_hint` survives ONLY when it's one of the SDK's allow-listed literals (or
+        //     `l10n_key` paired with `push_hint_l10n_key`).
         //   * PushCounts are bucketed (0 / 1 / 2-5 / 6-20 / 21+) per §5.1 so the absolute figure
         //     can't ride the wire as a per-`push_target_id` activity correlator.
         //
@@ -354,6 +354,7 @@ impl FcmPushkin {
         let has_routable_context = data.contains_key("push_target_id")
             || data.contains_key("wakeup_kind")
             || data.contains_key("push_hint")
+            || data.contains_key("push_hint_l10n_key")
             || emitted_count;
         if !has_routable_context {
             return Ok(None);

@@ -1,7 +1,6 @@
 use arkret_models_integration::PushNotificationEnvelope;
 
 use crate::auth::AuthenticatedNotifyCaller;
-use crate::models::DeviceExt;
 
 // T4.3 — visible profile / blind profile gate.
 //
@@ -19,64 +18,27 @@ use crate::models::DeviceExt;
 // would let an observer correlate pushes across users (forbidden
 // payload keys, sensitive `did:` / `ak:` literals).
 pub(in crate::service) const BLIND_PROFILE_PLAINTEXT_REASON: &str = "plaintext_in_blind_profile";
-pub(in crate::service) const VISIBLE_DEVICE_OPT_IN_REASON: &str =
-    "visible_notification_device_opt_in_required";
 
 pub(super) fn validate_notification_contract(
     notification: &PushNotificationEnvelope,
     caller: &AuthenticatedNotifyCaller,
-    registrations: &[Option<arkret_models_integration::PushRegistrationRecord>],
 ) -> Result<(), String> {
-    if !caller.allow_plaintext_metadata
-        && (notification.sender_actor_display_name.is_some()
-            || notification.strand_title.is_some()
-            || notification.realm_title.is_some())
-    {
-        // Blind wakeups cannot carry human-readable Realm or Strand names.
-        // Container Space names are not part of this push wire model.
+    if !caller.allow_plaintext_metadata && notification_has_visible_metadata(notification) {
+        // Blind wakeups cannot carry visible metadata fields (identifiers,
+        // display names, titles, priority, membership, or target markers).
         return Err(format!(
             "{BLIND_PROFILE_PLAINTEXT_REASON}: caller is not authorized to send \
-             sender_actor_display_name or strand/realm name metadata under the default \
+             sender_actor_display_name, strand/realm title, or visible metadata under the default \
              `ak.profile.push_gateway.blind_wakeup.v1` profile"
         ));
     }
 
-    // Visible metadata is per-device opt-in even for a caller that is
-    // allowed the visible-notification profile.
-    validate_visible_notification_device_opt_in(notification, caller, registrations)?;
-
-    if let Some(push_hint) = notification.push_hint.as_deref() {
-        validate_push_hint(push_hint)?;
-    }
+    validate_push_hint_and_l10n_key(notification)?;
 
     Ok(())
 }
 
-fn validate_visible_notification_device_opt_in(
-    notification: &PushNotificationEnvelope,
-    caller: &AuthenticatedNotifyCaller,
-    registrations: &[Option<arkret_models_integration::PushRegistrationRecord>],
-) -> Result<(), String> {
-    if !caller.allow_plaintext_metadata || !notification_has_visible_metadata(notification) {
-        return Ok(());
-    }
-
-    if let Some(device) = registrations
-        .iter()
-        .flatten()
-        .find(|device| !device.visible_notification_opt_in())
-    {
-        return Err(format!(
-            "{VISIBLE_DEVICE_OPT_IN_REASON}: device {} has not explicitly opted in to \
-             `ak.profile.push_gateway.visible_notification.v1`",
-            device.device_id.as_str()
-        ));
-    }
-
-    Ok(())
-}
-
-fn notification_has_visible_metadata(notification: &PushNotificationEnvelope) -> bool {
+pub(super) fn notification_has_visible_metadata(notification: &PushNotificationEnvelope) -> bool {
     notification.event_id.is_some()
         || notification.realm_id.is_some()
         || notification.sender_actor_id.is_some()
@@ -170,28 +132,81 @@ fn validate_optional_plaintext_identity_string(
 }
 
 fn validate_plaintext_identity_string(path: &str, value: &str) -> Result<(), String> {
-    // The SDK's canonical DID validator is `^did:[a-z0-9]+:[^\s]+$`, but
-    // floria treats DID literals as an opaque correlation leak regardless of
-    // method-name shape. The substring check here therefore rejects any
-    // `did:` prefix, well-formed or not. The canonical regex validator lives
-    // in the SDK; floria's job at this boundary is just to keep DID-shaped
-    // strings out of plaintext push payloads.
-    if value.to_ascii_lowercase().contains("did:") {
-        Err(format!(
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("did:") {
+        return Err(format!(
             "caller is not authorized to send DID literal in `{path}`"
-        ))
-    } else {
-        Ok(())
+        ));
     }
-}
-
-// T1.1 — thin wrapper over the SDK's shared `is_valid_push_hint` so the
-// allowed `push_hint` vocabulary cannot drift between chime / floria.
-// The blind-wakeup profile only permits coarse hints; actual reaction
-// emoji or other message content must never appear in `push_hint`.
-fn validate_push_hint(push_hint: &str) -> Result<(), String> {
-    if arkret_push_policy::blind_payload_sanitizer::is_valid_push_hint(push_hint) {
+    if path == "notification.push_target_id" {
+        const FORBIDDEN_ID_PREFIXES: [&str; 7] = [
+            "ak:event:",
+            "ak:realm:",
+            "ak:strand:",
+            "ak:message:",
+            "ak:did_core:",
+            "ak:account:",
+            "ak:device:",
+        ];
+        if FORBIDDEN_ID_PREFIXES
+            .iter()
+            .any(|prefix| lower.contains(prefix))
+        {
+            return Err(format!(
+                "caller is not authorized to send Arkret typed ID literal in `{path}`"
+            ));
+        }
         return Ok(());
     }
-    Err("Arkret blind wakeup push_hint must be one of new_message, incoming_call, mention_self, or l10n_key:<token>".to_owned())
+    if lower.contains("ak:") {
+        return Err(format!(
+            "caller is not authorized to send Arkret typed ID literal in `{path}`"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_push_hint_and_l10n_key(notification: &PushNotificationEnvelope) -> Result<(), String> {
+    use arkret_models_integration::push_vocab::{is_valid_push_hint, is_valid_push_hint_l10n_key};
+
+    match notification.push_hint.as_deref() {
+        Some(push_hint) => {
+            if push_hint.starts_with("l10n_key:") || !is_valid_push_hint(push_hint) {
+                return Err(
+                    "Arkret push_hint must be one of new_message, incoming_call, mention_self, or l10n_key"
+                        .to_owned(),
+                );
+            }
+            if push_hint == "l10n_key" {
+                let Some(key) = notification.push_hint_l10n_key.as_deref() else {
+                    return Err(
+                        "push_hint_l10n_key is required when push_hint is \"l10n_key\"".to_owned(),
+                    );
+                };
+                let lower = key.to_ascii_lowercase();
+                if key.len() > 64
+                    || lower.contains("did:")
+                    || lower.contains("ak:")
+                    || !is_valid_push_hint_l10n_key(key)
+                {
+                    return Err(
+                        "push_hint_l10n_key must be a non-empty bounded localization token (<= 64 chars) without did: or ak: prefixes"
+                            .to_owned(),
+                    );
+                }
+            } else if notification.push_hint_l10n_key.is_some() {
+                return Err(
+                    "push_hint_l10n_key is only allowed when push_hint is \"l10n_key\"".to_owned(),
+                );
+            }
+        }
+        None => {
+            if notification.push_hint_l10n_key.is_some() {
+                return Err(
+                    "push_hint_l10n_key requires push_hint to be \"l10n_key\"".to_owned(),
+                );
+            }
+        }
+    }
+    Ok(())
 }

@@ -11,6 +11,27 @@ use super::{
     normalize_listen_addr, string_or_vec, validate_bearer_token_hashes, warn_unknown_fields,
 };
 
+pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
+pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] =
+    ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
+pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
+    "ak.profile.high_security_organization.v1",
+    "ak.profile.sovereign_deployment.v1",
+    "ak.profile.sovereign_enclave.v1",
+    "ak.profile.isolated_sovereign_network.v1",
+];
+
+pub fn is_valid_pq_tls_probe_value(value: &str) -> bool {
+    let normalized = value.trim();
+    PQ_TLS_SUCCESS_VALUES.contains(&normalized)
+}
+
+pub fn requires_pq_tls_probe(profiles: &[String]) -> bool {
+    profiles
+        .iter()
+        .any(|profile| PQ_TLS_APPLIES_TO_PROFILES.contains(&profile.trim()))
+}
+
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -20,6 +41,13 @@ pub struct HttpConfig {
     pub bind_addresses: Vec<String>,
     /// Canonical public Arkret transport root advertised in ServiceDescribe.
     pub public_base_url: String,
+    /// Deployment-scope trust domain advertised in ServiceDescribe (`ak:trust_domain:<id>`).
+    pub trust_domain: Option<String>,
+    /// Optional high-security / sovereign deployment profiles claimed by this deployment.
+    #[serde(default, deserialize_with = "string_or_vec")]
+    pub deployment_profiles: Vec<String>,
+    /// Optional PQ-hybrid TLS probe evidence (`ARKRET_PQ_TLS_DEPLOYMENT_PROBE`).
+    pub pq_hybrid_tls_probe: Option<String>,
     pub notify_auth: NotifyAuthConfig,
     pub registration_sources: std::collections::BTreeMap<
         arkret_wire::DidCoreId,
@@ -40,6 +68,9 @@ impl Default for HttpConfig {
             port: 5000,
             bind_addresses: vec!["127.0.0.1".to_owned()],
             public_base_url: "http://127.0.0.1:5000/".to_owned(),
+            trust_domain: None,
+            deployment_profiles: Vec::new(),
+            pq_hybrid_tls_probe: None,
             notify_auth: NotifyAuthConfig::default(),
             registration_sources: Default::default(),
             registration_handoff: RegistrationHandoffConfig::default(),
@@ -95,6 +126,30 @@ impl HttpConfig {
         }
         if self.notify_auth.production_mode && public_base_url.scheme() != "https" {
             bail!("http.public_base_url must use https when notify_auth.production_mode=true");
+        }
+        if let Some(trust_domain) = self.trust_domain.as_deref() {
+            arkret_wire::TrustDomainId::new(trust_domain.to_owned()).map_err(|error| {
+                anyhow::anyhow!("http.trust_domain is invalid: {error}")
+            })?;
+        } else if self.notify_auth.production_mode {
+            bail!("http.trust_domain is required when notify_auth.production_mode=true");
+        }
+        if let Some(probe) = self.pq_hybrid_tls_probe.as_deref()
+            && !is_valid_pq_tls_probe_value(probe)
+        {
+            bail!(
+                "http.pq_hybrid_tls_probe ({PQ_TLS_DEPLOYMENT_PROBE_ENV}) must be one of verified, x25519mlkem768, or tls13+x25519mlkem768"
+            );
+        }
+        if requires_pq_tls_probe(&self.deployment_profiles)
+            && !self
+                .pq_hybrid_tls_probe
+                .as_deref()
+                .is_some_and(is_valid_pq_tls_probe_value)
+        {
+            bail!(
+                "high-security or sovereign deployment profiles require {PQ_TLS_DEPLOYMENT_PROBE_ENV} (or http.pq_hybrid_tls_probe) to confirm X25519MLKEM768 without classical fallback"
+            );
         }
         self.notify_auth.validate()?;
         if let Some(resolution) = &self.notify_auth.gateway_service_resolution {

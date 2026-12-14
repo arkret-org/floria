@@ -61,7 +61,24 @@ fn floria_service_identity(
 }
 
 #[handler]
-pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
+pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Response) {
+    if let Some(requested_kind) = req.query::<String>("service_kind")
+        && requested_kind != ServiceKind::PushGateway.as_str()
+    {
+        render_problem(
+            res,
+            StatusCode::BAD_REQUEST,
+            arkret_wire::Problem::from_code(
+                arkret_wire::error_codes::ErrorCode::PARAM_INVALID,
+                format!(
+                    "service_kind `{requested_kind}` is not served by {}",
+                    ServiceKind::PushGateway.as_str()
+                ),
+            )
+            .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+        );
+        return;
+    }
     let Ok(state) = depot.get_typed::<Arc<AppState>>() else {
         render_problem(
             res,
@@ -177,14 +194,29 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
         supported_operation_bundles.push(bundle.to_owned());
     }
 
+    let trust_domain = match state.trust_domain.clone() {
+        Some(trust_domain) => trust_domain,
+        None if development_mode => arkret_wire::TrustDomainId::new("ak:trust_domain:floria-dev")
+            .expect("static dev trust domain is well-formed"),
+        None => {
+            render_problem(
+                res,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                arkret_wire::Problem::from_code(
+                    arkret_wire::error_codes::ErrorCode::INTERNAL_ERROR,
+                    "deployment trust_domain is not configured",
+                )
+                .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+            );
+            return;
+        }
+    };
+    let rate_limit_policy = describe_rate_limit_policy(state);
+
     let body = arkret_models_discovery::ServiceDescribe {
         service_id,
         service_resolution,
-        // DEFERRED: floria has no configured deployment trust domain; a
-        // stable placeholder is emitted until a `trust_domain` config
-        // field is wired in (see module doc / FLORIA-01 deferred items).
-        trust_domain: arkret_wire::TrustDomainId::new("ak:trust_domain:floria")
-            .expect("static placeholder trust domain is well-formed"),
+        trust_domain,
         service_kind: arkret_wire::ServiceKind::PushGateway,
         protocol_version: arkret_models_discovery::ServiceProtocolVersion::V1,
         supported_profiles: supported_profiles.iter().map(|p| p.to_string()).collect(),
@@ -214,7 +246,7 @@ pub(super) async fn describe(depot: &mut Depot, res: &mut Response) {
         verified_profiles,
         interop_surfaces: vec![],
         development_mode,
-        rate_limit_policy: arkret_models_discovery::RateLimitPolicy::unspecified(),
+        rate_limit_policy,
         egress_network_policy: Some(
             arkret_models_discovery::EgressNetworkPolicy::deny_private_defaults(),
         ),
@@ -338,6 +370,61 @@ pub(super) fn describe_rate_limit_scopes(
         scopes.push("endpoint");
     }
     scopes
+}
+
+fn describe_rate_limit_policy(state: &AppState) -> arkret_models_discovery::RateLimitPolicy {
+    let Some(limiter) = state.notify_rate_limiter.as_ref() else {
+        return arkret_models_discovery::RateLimitPolicy::unspecified();
+    };
+    let config = limiter.config();
+    let window_ms = config.window_seconds.max(1).saturating_mul(1000);
+    let mut entries = Vec::new();
+    for (scope, limit) in [
+        ("origin_service", config.per_origin_service),
+        ("app_id", config.per_app_id),
+        ("provider", config.per_provider),
+        ("push_key_hash", config.per_push_key_hash),
+        ("endpoint", config.per_endpoint),
+    ] {
+        if let Some(limit) = limit.filter(|limit| *limit > 0) {
+            entries.push(arkret_models_discovery::RateLimitEntry {
+                endpoint: Some("/_arkret/edge/push/notify".to_owned()),
+                operation_id: Some(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1.to_owned()),
+                rate_limit_scope: arkret_models_discovery::RateLimitScope::Single(scope.to_owned()),
+                window_ms: Some(window_ms),
+                max_request_count: Some(u32::try_from(limit).unwrap_or(u32::MAX)),
+                ..arkret_models_discovery::RateLimitEntry::default()
+            });
+        }
+    }
+    if entries.is_empty() {
+        arkret_models_discovery::RateLimitPolicy::unspecified()
+    } else {
+        arkret_models_discovery::RateLimitPolicy {
+            policy_tag: "1".to_owned(),
+            entries,
+            ..arkret_models_discovery::RateLimitPolicy::default()
+        }
+    }
+}
+
+pub(super) fn supports_http_operation(state: &AppState, operation: ServiceOperationId) -> bool {
+    match operation {
+        ServiceOperationId::ServerReadDescribeV1 | ServiceOperationId::EdgePushCommandNotifyV1 => {
+            true
+        }
+        ServiceOperationId::EdgePushCommandApplyRegistrationV1 => {
+            registration_handoff_bundle_if_ready(
+                state.registration_handoff.is_some() && state.gateway_service_resolution.is_some(),
+                &HANDOFF_BINDINGS,
+            )
+            .is_some()
+        }
+        ServiceOperationId::OpenServiceReadResolutionV1 => {
+            state.gateway_service_resolution.is_some()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

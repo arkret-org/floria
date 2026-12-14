@@ -114,6 +114,27 @@ impl RegistrationHandoffStore {
         Ok(Some(store))
     }
 
+    #[cfg(test)]
+    pub(crate) fn lazy_for_test(gateway_id: DidCoreId) -> Self {
+        Self {
+            pool: PostgresPool::new(
+                "postgres://floria:test@127.0.0.1:1/floria",
+                "test registration handoff store",
+            )
+            .expect("lazy test postgres pool"),
+            table: SqlTableName::parse(
+                "floria_push_registration_handoffs",
+                "http.registration_handoff.table",
+            )
+            .expect("valid default handoff table"),
+            gateway_id,
+            verification_method: DidUrl::new("did:web:push.example.com#handoff")
+                .expect("valid test handoff verification method"),
+            signing_key: Arc::new(ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])),
+            encryption_master_key: [9_u8; 32],
+        }
+    }
+
     fn ensure_schema(&self) -> Result<()> {
         let statement = format!(
             "CREATE TABLE IF NOT EXISTS {table} (\

@@ -38,7 +38,10 @@ mod sample_tests;
 mod tests;
 
 pub use audit_storage::AuditConfig;
-pub use http::{HttpConfig, InternalAuthConfig};
+pub use http::{
+    HttpConfig, InternalAuthConfig, PQ_TLS_APPLIES_TO_PROFILES, PQ_TLS_DEPLOYMENT_PROBE_ENV,
+    PQ_TLS_SUCCESS_VALUES, is_valid_pq_tls_probe_value, requires_pq_tls_probe,
+};
 #[cfg(test)]
 use kdl::parse_kdl_to_json;
 pub use notify::{NotifyRateLimitConfig, NotifyRetryQueueConfig};
@@ -111,6 +114,12 @@ impl Config {
             config.proxy = env::var("HTTPS_PROXY")
                 .ok()
                 .filter(|value| !value.trim().is_empty());
+        }
+        if config.http.pq_hybrid_tls_probe.is_none()
+            && (!options.explicit_config || !options.no_env_overrides)
+            && let Ok(probe) = env::var(PQ_TLS_DEPLOYMENT_PROBE_ENV)
+        {
+            config.http.pq_hybrid_tls_probe = Some(probe);
         }
         config.validate()?;
         Ok((config, path))

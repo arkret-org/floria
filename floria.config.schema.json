@@ -100,6 +100,20 @@
             }
           ]
         },
+        "deployment_profiles": {
+          "description": "Optional deployment profile identifiers (for example ak.profile.sovereign_deployment.v1) enforced at startup and readiness.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ]
+        },
         "internal_auth": {
           "additionalProperties": false,
           "description": "Bearer/shared-secret authentication for internal and operator-only endpoints. When no token or hash is configured, those endpoints fail closed.",
@@ -532,6 +546,19 @@
           "minimum": 1,
           "type": "integer"
         },
+        "pq_hybrid_tls_probe": {
+          "description": "Deployment probe evidence (also read from ARKRET_PQ_TLS_DEPLOYMENT_PROBE) proving TLS 1.3 X25519MLKEM768 without classical fallback.",
+          "enum": [
+            "verified",
+            "x25519mlkem768",
+            "tls13+x25519mlkem768",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provider_timing_bucket_seconds": {
           "default": 60,
           "description": "Provider timing bucket chosen by deployment policy; notify cannot override it.",
@@ -596,6 +623,13 @@
           },
           "description": "Authenticated source service core id to read-only Station registration database inside the same trusted deployment.",
           "type": "object"
+        },
+        "trust_domain": {
+          "description": "Deployment-scope trust domain (`ak:trust_domain:<id>`) advertised in ServiceDescribe. Required when notify_auth.production_mode is true.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"

@@ -578,3 +578,101 @@ async fn healthz_exposes_hardening_status() {
             || admin_auth_mode == "production"
     );
 }
+
+#[tokio::test]
+async fn describe_validates_service_kind_query_parameter() {
+    let service = describe_test_service(vec![(
+        "com.example.app",
+        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
+    )]);
+
+    let ok = TestClient::get("http://127.0.0.1/_arkret/describe?service_kind=push_gateway")
+        .send(&service)
+        .await;
+    assert_eq!(ok.status_code.unwrap(), StatusCode::OK);
+
+    let mut wrong = TestClient::get("http://127.0.0.1/_arkret/describe?service_kind=station")
+        .send(&service)
+        .await;
+    assert_eq!(wrong.status_code.unwrap(), StatusCode::BAD_REQUEST);
+    let content_type = wrong
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    assert!(content_type.contains("application/problem+json"), "{content_type}");
+    let body: Value = wrong.take_json().await.unwrap();
+    assert_eq!(
+        body["type"],
+        json!("https://arkret.org/problems/param_invalid")
+    );
+}
+
+#[tokio::test]
+async fn describe_emits_configured_trust_domain_and_rate_limit_entries() {
+    let resolution = test_gateway_service_resolution();
+    let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::from([(
+        "com.example.app".to_owned(),
+        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)) as Arc<dyn Pushkin>,
+    )]))));
+    state.notify_auth = production_notify_auth_config();
+    state.public_base_url = resolution.projection().unwrap().base_url;
+    state.gateway_service_resolution = Some(Arc::new(resolution));
+    state.trust_domain = Some(arkret_wire::TrustDomainId::new("ak:trust_domain:acme.example").unwrap());
+    let mut rl_config = crate::config::NotifyRateLimitConfig::default();
+    rl_config.window_seconds = 30;
+    rl_config.per_origin_service = Some(100);
+    state.notify_rate_limiter = Some(Arc::new(crate::rate_limit::NotifyRateLimiter::new(rl_config)));
+
+    let service = Service::new(build_router(Arc::new(state)));
+    let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
+        .send(&service)
+        .await;
+    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
+    let body: Value = response.take_json().await.unwrap();
+    assert_eq!(body["trust_domain"], json!("ak:trust_domain:acme.example"));
+    assert_eq!(body["development_mode"], json!(false));
+    let entries = body["rate_limit_policy"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0]["operation_id"],
+        json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1)
+    );
+    assert_eq!(entries[0]["rate_limit_scope"], json!("origin_service"));
+    assert_eq!(entries[0]["window_ms"], json!(30_000));
+    assert_eq!(entries[0]["max_request_count"], json!(100));
+}
+
+#[tokio::test]
+async fn readyz_enforces_pq_tls_probe_for_sovereign_profiles() {
+    let registry = PushkinRegistry::new(HashMap::from([(
+        "com.example.app".to_owned(),
+        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)) as Arc<dyn Pushkin>,
+    )]));
+    let mut missing_state = AppState::new(Arc::new(registry));
+    missing_state.deployment_profiles = vec!["ak.profile.sovereign_deployment.v1".to_owned()];
+    let missing_service = Service::new(build_router(Arc::new(missing_state)));
+    let mut missing_resp = TestClient::get("http://127.0.0.1/readyz")
+        .send(&missing_service)
+        .await;
+    assert_eq!(missing_resp.status_code.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    let missing_body: Value = missing_resp.take_json().await.unwrap();
+    assert_eq!(missing_body["checks"]["pq_hybrid_tls_probe"]["ok"], json!(false));
+
+    let registry_ok = PushkinRegistry::new(HashMap::from([(
+        "com.example.app".to_owned(),
+        Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)) as Arc<dyn Pushkin>,
+    )]));
+    let mut ok_state = AppState::new(Arc::new(registry_ok));
+    ok_state.deployment_profiles = vec!["ak.profile.sovereign_deployment.v1".to_owned()];
+    ok_state.pq_hybrid_tls_probe = Some("x25519mlkem768".to_owned());
+    let ok_service = Service::new(build_router(Arc::new(ok_state)));
+    let mut ok_resp = TestClient::get("http://127.0.0.1/readyz")
+        .send(&ok_service)
+        .await;
+    assert_eq!(ok_resp.status_code.unwrap(), StatusCode::OK);
+    let ok_body: Value = ok_resp.take_json().await.unwrap();
+    assert_eq!(ok_body["checks"]["pq_hybrid_tls_probe"]["ok"], json!(true));
+    assert_eq!(ok_body["checks"]["pq_hybrid_tls_probe"]["status"], json!("x25519mlkem768"));
+}

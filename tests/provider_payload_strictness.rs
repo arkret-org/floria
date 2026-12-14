@@ -427,9 +427,6 @@ async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
 
 fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> Value {
     let mut notification = json!({
-        "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
-        "message_id": "ak:message:AevYtAp_mjd9pPNtsNoiquL8rnoJUC0S0gYtV6_SwmD1",
-        "strand_id": "ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD",
         "route_tokens": {
             "realm_route_token": "realm_route_token_000000001"
         },
@@ -604,13 +601,15 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
 
     assert_eq!(
         response.status_code.unwrap(),
-        StatusCode::PRECONDITION_FAILED,
-        "visible-profile plaintext requires per-device visible opt-in"
+        StatusCode::OK,
+        "non-opted-in device under visible notify returns conserved per-device rejection"
     );
-    let body_text = response.take_string().await.unwrap();
-    assert!(
-        body_text.contains("visible_notification_device_opt_in_required"),
-        "expected visible opt-in reason, got: {body_text}"
+    let body_json = response.take_json::<Value>().await.unwrap();
+    assert_eq!(body_json["outcomes"].as_array().unwrap().len(), 1);
+    assert_eq!(body_json["outcomes"][0]["gateway_status"], json!("rejected"));
+    assert_eq!(
+        body_json["outcomes"][0]["reason_code"],
+        json!("unsupported_profile")
     );
 }
 

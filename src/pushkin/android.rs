@@ -120,13 +120,7 @@ fn derive_alert(notification: &PushNotificationEnvelope) -> Option<(String, Stri
     let title = scope_title.clone().unwrap_or_else(|| sender.clone());
     let summary = match notification.wakeup_kind.as_deref() {
         Some("message") => message_summary(notification, &sender),
-        Some("incoming_call") => {
-            if let Some(push_hint) = notification.push_hint_text() {
-                push_hint.to_owned()
-            } else {
-                format!("{sender} started a voice call")
-            }
-        }
+        Some("call_invite") => format!("{sender} started a voice call"),
         Some("member")
             if notification.user_is_target == Some(true)
                 && notification.membership.as_deref() == Some("invite") =>
@@ -367,6 +361,31 @@ mod tests {
         assert_eq!(
             payload.data.get("wakeup_kind"),
             Some(&Value::String("message".to_owned()))
+        );
+    }
+
+    #[test]
+    fn call_invite_uses_human_summary_and_keeps_l10n_key_in_data_only() {
+        let mut notification = message_notification();
+        notification.wakeup_kind = Some("call_invite".to_owned());
+        notification.push_hint = Some("l10n_key".to_owned());
+        notification.push_hint_l10n_key = Some("call.ringing".to_owned());
+
+        let payload =
+            build_android_notification_payload(&notification, Map::new(), true, true).unwrap();
+
+        assert_eq!(payload.body.as_deref(), Some("Major Tom started a voice call"));
+        assert_eq!(
+            payload.data.get("wakeup_kind"),
+            Some(&Value::String("call_invite".to_owned()))
+        );
+        assert_eq!(
+            payload.data.get("push_hint"),
+            Some(&Value::String("l10n_key".to_owned()))
+        );
+        assert_eq!(
+            payload.data.get("push_hint_l10n_key"),
+            Some(&Value::String("call.ringing".to_owned()))
         );
     }
 }

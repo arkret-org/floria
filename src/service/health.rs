@@ -138,6 +138,12 @@ fn ready_response(state: &AppState, res: &mut Response) {
         res.render(Text::Plain(format!("not ready: {error}")));
         return;
     }
+    if let Err(error) = evaluate_pq_tls_probe(state) {
+        tracing::warn!(error = %error, "readiness PQ-hybrid TLS probe check failed");
+        res.status_code(StatusCode::SERVICE_UNAVAILABLE);
+        res.render(Text::Plain(format!("not ready: {error}")));
+        return;
+    }
 
     res.status_code(StatusCode::OK);
     res.render(Text::Plain("ok"));
@@ -196,13 +202,44 @@ fn readyz_response(state: &AppState, res: &mut Response) {
     dependencies_ok &= ok;
     dependency_checks.push(check);
 
-    let ok = provider_registry_ok && dependencies_ok;
+    let (pq_probe_check, pq_probe_ok) = match evaluate_pq_tls_probe(state) {
+        Ok(Some(value)) => (
+            json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": crate::config::requires_pq_tls_probe(&state.deployment_profiles),
+                "status": value,
+                "ok": true,
+            }),
+            true,
+        ),
+        Ok(None) => (
+            json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": false,
+                "status": "not_required",
+                "ok": true,
+            }),
+            true,
+        ),
+        Err(error) => (
+            json!({
+                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                "required": true,
+                "ok": false,
+                "error": error,
+            }),
+            false,
+        ),
+    };
+
+    let ok = provider_registry_ok && dependencies_ok && pq_probe_ok;
     if ok {
         res.status_code(StatusCode::OK);
     } else {
         tracing::warn!(
             provider_registry_ok,
             dependencies_ok,
+            pq_probe_ok,
             "strict readiness check failed"
         );
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
@@ -217,8 +254,30 @@ fn readyz_response(state: &AppState, res: &mut Response) {
                 "providers": provider_names,
             },
             "dependencies": dependency_checks,
+            "pq_hybrid_tls_probe": pq_probe_check,
         }
     })));
+}
+
+fn evaluate_pq_tls_probe(state: &AppState) -> Result<Option<String>, String> {
+    let required = crate::config::requires_pq_tls_probe(&state.deployment_profiles);
+    let configured = state.pq_hybrid_tls_probe.clone().or_else(|| {
+        std::env::var(crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV).ok()
+    });
+    match configured {
+        Some(value) if crate::config::is_valid_pq_tls_probe_value(&value) => {
+            Ok(Some(value.trim().to_owned()))
+        }
+        Some(_) => Err(format!(
+            "{} must be one of verified, x25519mlkem768, or tls13+x25519mlkem768",
+            crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV
+        )),
+        None if required => Err(format!(
+            "{} is required for configured high-security or sovereign deployment profiles",
+            crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV
+        )),
+        None => Ok(None),
+    }
 }
 
 fn disabled_dependency_check(name: &str) -> (serde_json::Value, bool) {

@@ -278,8 +278,39 @@ fn signed_handoff(body: &Value) -> salvo::test::RequestBuilder {
 }
 
 #[tokio::test]
-async fn handoff_never_accepts_an_unsigned_request() {
-    let service = handoff_test_service();
+async fn handoff_route_is_gated_when_unadvertised_and_rejects_unsigned_when_enabled() {
+    let disabled_service = handoff_test_service();
+    let mut disabled = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
+        .add_header(
+            SOURCE_SERVICE_ID_HEADER,
+            "ak:did_core:web:station.example",
+            true,
+        )
+        .add_header(
+            DESTINATION_SERVICE_ID_HEADER,
+            "ak:did_core:web:push.example",
+            true,
+        )
+        .json(&body())
+        .send(&disabled_service)
+        .await;
+    assert_eq!(disabled.status_code.unwrap(), StatusCode::NOT_FOUND);
+    let disabled_problem = disabled.take_json::<Value>().await.unwrap();
+    assert_eq!(
+        disabled_problem["type"],
+        json!("https://arkret.org/problems/unrecognized_endpoint")
+    );
+
+    let resolution = test_gateway_service_resolution();
+    let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::new())));
+    state.notify_auth.gateway_service_did = Some(resolution.normalized_did_document.id.to_string());
+    state.public_base_url = resolution.projection().unwrap().base_url;
+    state.gateway_service_resolution = Some(Arc::new(resolution.clone()));
+    state.registration_handoff = Some(Arc::new(RegistrationHandoffStore::lazy_for_test(
+        resolution.service_id,
+    )));
+    let service = Service::new(build_router(Arc::new(state)));
+
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/registrations/apply")
         .add_header(
             SOURCE_SERVICE_ID_HEADER,

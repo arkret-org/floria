@@ -365,14 +365,9 @@ impl ApnsPushkin {
                         loc_args = vec![from_display];
                     }
                 }
-                Some("incoming_call") => {
-                    if let Some(push_hint) = notification.push_hint_text() {
-                        loc_key = Some("MSG_FROM_USER_WITH_CONTENT");
-                        loc_args = vec![from_display, trim_chars(push_hint, APNS_MAX_FIELD_LENGTH)];
-                    } else {
-                        loc_key = Some("VOICE_CALL_FROM_USER");
-                        loc_args = vec![from_display];
-                    }
+                Some("call_invite") => {
+                    loc_key = Some("VOICE_CALL_FROM_USER");
+                    loc_args = vec![from_display];
                 }
                 Some("member")
                     if notification.user_is_target == Some(true)
@@ -938,5 +933,48 @@ mod tests {
             error.to_string(),
             "APNS temporary failure: 503 ServiceUnavailable"
         );
+    }
+
+    #[test]
+    fn visible_call_invite_maps_to_voice_call_without_leaking_l10n_key_as_content() {
+        let device = device();
+        let pushkin = pushkin();
+        let notification = PushNotificationEnvelope {
+            strand_title: None,
+            realm_title: None,
+            priority: None,
+            membership: None,
+            sender_actor_display_name: Some("Alice".to_owned()),
+            push_target_id: Some(
+                arkret_wire::PushTargetId::new(
+                    "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+                )
+                .unwrap(),
+            ),
+            wakeup_kind: Some("call_invite".to_owned()),
+            push_hint: Some("l10n_key".to_owned()),
+            push_hint_l10n_key: Some("call.ringing".to_owned()),
+            devices: vec![arkret_models_integration::PushDeviceRoute {
+                device_id: device.device_id,
+            }],
+            counts: None,
+            ..Default::default()
+        };
+
+        let payload = pushkin
+            .build_payload(&notification, Map::new(), true)
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            payload["aps"]["alert"],
+            json!({
+                "loc-key": "VOICE_CALL_FROM_USER",
+                "loc-args": ["Alice"]
+            })
+        );
+        assert_eq!(payload["wakeup_kind"], json!("call_invite"));
+        assert_eq!(payload["push_hint"], json!("l10n_key"));
+        assert_eq!(payload["push_hint_l10n_key"], json!("call.ringing"));
     }
 }

@@ -82,6 +82,7 @@ pub trait NotificationExt {
     fn sender_label(&self) -> Option<&str>;
     fn wakeup_kind(&self) -> Option<&str>;
     fn push_hint_text(&self) -> Option<&str>;
+    fn push_hint_l10n_key(&self) -> Option<&str>;
     fn is_low_priority(&self) -> bool;
 }
 
@@ -145,6 +146,10 @@ impl NotificationExt for PushNotificationEnvelope {
 
     fn push_hint_text(&self) -> Option<&str> {
         self.push_hint.as_deref().and_then(non_empty)
+    }
+
+    fn push_hint_l10n_key(&self) -> Option<&str> {
+        self.push_hint_l10n_key.as_deref().and_then(non_empty)
     }
 
     fn is_low_priority(&self) -> bool {
