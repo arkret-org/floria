@@ -2,7 +2,7 @@
 //!
 //! After a signature passes static verification (key id, algorithm,
 //! covered components, created/expires window, body digest, ed25519
-//! check) we record a stable fingerprint of the signature bytes so a
+//! check) we record a fingerprint of signer, resolved key and nonce so a
 //! replay arriving inside the `expires - created` window can be
 //! rejected even though it is otherwise structurally valid.
 //!
@@ -13,10 +13,7 @@
 //! - `Redis`: shared across gateway replicas; uses `SET ... NX EX` so the first instance to claim a
 //!   fingerprint wins; subsequent replays return a conflict.
 //!
-//! Failure mode: if Redis is unreachable the store fails *open* —
-//! signatures pass replay protection but the existing static expiry
-//! check still bounds the attack window. A warning is logged so the
-//! operator notices.
+//! Unavailable or saturated storage rejects new deliveries until safe admission resumes.
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -76,7 +73,6 @@ struct RedisNonceStore {
     pool: RedisPool,
     target_label: String,
     key_prefix: String,
-    failure_policy: RedisFailurePolicy,
 }
 
 #[derive(Debug)]
@@ -94,7 +90,7 @@ pub struct NonceStore {
 impl NonceStore {
     pub fn memory(ttl: Duration) -> Self {
         Self {
-            ttl,
+            ttl: ttl.max(Duration::from_secs(61)),
             backend: NonceBackend::Memory(MemoryNonceStore {
                 seen: Mutex::new(LruCache::new(
                     NonZeroUsize::new(DEFAULT_MEMORY_NONCE_MAX_ENTRIES)
@@ -110,6 +106,7 @@ impl NonceStore {
         key_prefix: impl Into<String>,
         failure_policy: RedisFailurePolicy,
     ) -> Result<Self> {
+        anyhow::ensure!(failure_policy.is_strict(), "transport replay protection requires strict Redis admission");
         let client = redis::Client::open(redis_url).with_context(|| {
             format!(
                 "invalid notify_auth.nonce_store redis_url `{}`",
@@ -118,12 +115,12 @@ impl NonceStore {
         })?;
         let target_label = redact_url_credentials(redis_url);
         Ok(Self {
-            ttl,
+            ttl: ttl.max(Duration::from_secs(61)),
             backend: NonceBackend::Redis(RedisNonceStore {
                 pool: RedisPool::from_client(client, target_label.clone())?,
                 target_label,
                 key_prefix: crate::config::trimmed_or(&key_prefix.into(), "floria").to_owned(),
-                failure_policy,
+
             }),
         })
     }
@@ -146,9 +143,6 @@ impl NonceStore {
     /// observation existed within the TTL, `Replayed` if a previous
     /// caller already claimed the slot.
     pub fn observe(&self, fingerprint: &str) -> NonceCheck {
-        if self.ttl.is_zero() {
-            return NonceCheck::Fresh;
-        }
         match &self.backend {
             NonceBackend::Memory(backend) => backend.observe(self.ttl, fingerprint),
             NonceBackend::Redis(backend) => backend.observe(self.ttl, fingerprint),
@@ -161,9 +155,6 @@ impl NonceStore {
     /// offloaded to `spawn_blocking` so the /notify auth path never
     /// stalls a tokio worker thread (FLO-02-002).
     pub async fn observe_async(self: &Arc<Self>, fingerprint: &str) -> NonceCheck {
-        if self.ttl.is_zero() {
-            return NonceCheck::Fresh;
-        }
         match &self.backend {
             NonceBackend::Memory(backend) => backend.observe(self.ttl, fingerprint),
             NonceBackend::Redis(_) => {
@@ -171,7 +162,7 @@ impl NonceStore {
                 let fingerprint = fingerprint.to_owned();
                 tokio::task::spawn_blocking(move || this.observe(&fingerprint))
                     .await
-                    .unwrap_or(NonceCheck::Fresh)
+                    .unwrap_or(NonceCheck::BackendUnavailable)
             }
         }
     }
@@ -184,10 +175,17 @@ impl MemoryNonceStore {
             .seen
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(expires_at) = seen.get(fingerprint)
+        if let Some(expires_at) = seen.peek(fingerprint)
             && *expires_at > now
         {
             return NonceCheck::Replayed;
+        }
+        if seen.len() == seen.cap().get() {
+            // peek does not change insertion order and all entries have equal TTL.
+            if seen.peek_lru().is_some_and(|(_, expires)| *expires > now) {
+                return NonceCheck::BackendUnavailable;
+            }
+            seen.pop_lru();
         }
         seen.put(fingerprint.to_owned(), now + ttl);
         NonceCheck::Fresh
@@ -203,12 +201,8 @@ impl RedisNonceStore {
         let mut connection = match self.connection() {
             Ok(connection) => connection,
             Err(error) => {
-                if self.failure_policy.is_strict() {
-                    tracing::warn!(error = %error, backend = %self.target_label, "failed to connect to Redis nonce store; failing closed (strict)");
-                    return NonceCheck::BackendUnavailable;
-                }
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to connect to Redis nonce store; failing open");
-                return NonceCheck::Fresh;
+                tracing::warn!(%error, backend = %self.target_label, "transport nonce store unavailable");
+                return NonceCheck::BackendUnavailable;
             }
         };
         let key = self.key(fingerprint);
@@ -224,12 +218,8 @@ impl RedisNonceStore {
             Ok(Some(_)) => NonceCheck::Fresh,
             Ok(None) => NonceCheck::Replayed,
             Err(error) => {
-                if self.failure_policy.is_strict() {
-                    tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to claim Redis nonce; failing closed (strict)");
-                    return NonceCheck::BackendUnavailable;
-                }
-                tracing::warn!(error = %error, backend = %self.target_label, redis_key = %key, "failed to claim Redis nonce; failing open");
-                NonceCheck::Fresh
+                tracing::warn!(%error, backend = %self.target_label, "transport nonce store unavailable");
+                NonceCheck::BackendUnavailable
             }
         }
     }
@@ -262,10 +252,10 @@ mod tests {
     }
 
     #[test]
-    fn zero_ttl_disables_observation() {
+    fn zero_ttl_cannot_disable_replay_protection() {
         let store = NonceStore::memory(Duration::from_secs(0));
         assert_eq!(store.observe("abc"), NonceCheck::Fresh);
-        assert_eq!(store.observe("abc"), NonceCheck::Fresh);
+        assert_eq!(store.observe("abc"), NonceCheck::Replayed);
     }
 
     #[test]

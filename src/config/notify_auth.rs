@@ -346,12 +346,7 @@ pub struct NotifyNonceStoreConfig {
     pub backend: String,
     pub redis_url: Option<String>,
     pub key_prefix: String,
-    /// Behaviour when the Redis backend is unreachable. `strict` (the
-    /// default) is fail-closed: the gateway answers 503 on the calling
-    /// site so the caller backs off instead of bypassing replay
-    /// protection. `permissive` opts back into fail-open and MUST only be
-    /// used in deployments that accept silent replay-protection bypass
-    /// during Redis outages.
+    /// Transport replay checks always fail closed.
     pub redis_failure_policy: String,
     #[serde(flatten)]
     extra: Map<String, Value>,
@@ -414,10 +409,10 @@ impl NotifyNonceStoreConfig {
             }
         }
         match self.failure_policy() {
-            "permissive" | "strict" => {}
+            "strict" => {}
             other => {
                 bail!(
-                    "http.notify_auth.nonce_store.redis_failure_policy must be one of: permissive, strict; got `{other}`"
+                    "http.notify_auth.nonce_store.redis_failure_policy must be strict; got `{other}`"
                 );
             }
         }

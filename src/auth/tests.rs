@@ -86,7 +86,7 @@ fn sign_request(
     );
     let now = unix_now_secs();
     let signature_input = format!(
-        "sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+        "sig1=(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now,
         now + 300
     );
@@ -100,7 +100,7 @@ fn sign_request(
 
         "\"idempotency-key\": fixture".to_owned(),
         format!(
-            "\"@signature-params\": (\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+            "\"@signature-params\": (\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
             now,
             now + 300
         ),
@@ -381,7 +381,7 @@ async fn rejects_signature_missing_required_components() {
     // Intentionally omit `@authority` from the covered components —
     // floria's required-component policy must still trip this.
     let signature_input = format!(
-        "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+        "sig1=(\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now,
         now + 300
     );
@@ -394,7 +394,7 @@ async fn rejects_signature_missing_required_components() {
 
         "\"idempotency-key\": fixture".to_owned(),
         format!(
-            "\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+            "\"@signature-params\": (\"@method\" \"@target-uri\" \"content-digest\" \"source-service-id\" \"destination-service-id\" \"idempotency-key\");created={};expires={};nonce=\"AAECAwQFBgcICQoLDA0ODw\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
             now,
             now + 300
         ),

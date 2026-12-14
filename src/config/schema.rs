@@ -231,14 +231,14 @@ fn notify_auth_schema() -> Value {
                     "backend": {"type": "string", "enum": ["memory", "redis"], "default": "memory"},
                     "redis_url": {"type": ["string", "null"]},
                     "key_prefix": {"type": "string", "default": "floria"},
-                    "redis_failure_policy": {"type": "string", "enum": ["strict", "permissive"], "default": "strict"}
+                    "redis_failure_policy": {"type": "string", "enum": ["strict"], "default": "strict"}
                 }
             },
             "replay_window_seconds": {
                 "type": "integer",
                 "minimum": 0,
                 "default": 0,
-                "description": "How long to remember a verified Signature fingerprint for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis."
+                "description": "Retention of the verified signer, key and nonce (minimum 61 seconds) for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis."
             }
         }
     })

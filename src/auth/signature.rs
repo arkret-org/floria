@@ -180,6 +180,12 @@ pub(super) fn verified_content_digest(req: &Request, body: &[u8]) -> Result<Stri
 /// preserve those exact wordings where the SDK error pinpoints the
 /// same offending parameter so log scrapers and tests don't break.
 fn map_signature_input_error(err: SignatureError) -> AuthFailure {
+    let code = match &err {
+        SignatureError::MissingSignatureInputParameter("nonce")
+        | SignatureError::InvalidSignatureInputParameter("nonce") =>
+            arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID,
+        _ => arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
+    };
     let message = match err {
         SignatureError::MalformedSignatureInput => "Signature-Input is malformed".to_owned(),
         SignatureError::EmptyCoveredComponents => {
@@ -204,7 +210,7 @@ fn map_signature_input_error(err: SignatureError) -> AuthFailure {
     };
     AuthFailure {
         status: StatusCode::UNAUTHORIZED,
-        code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
+        code,
         message,
     }
 }
@@ -260,11 +266,7 @@ pub(super) fn has_signature_headers(req: &Request) -> bool {
         || req.header::<String>(SIGNATURE_HEADER).is_some()
 }
 
-/// Bind the verified Signature header bytes (and the request's
-/// content-digest) to a single-use nonce. A replay arriving inside
-/// the `expires - created` window is rejected even though every
-/// other signature check would still pass. Signed deployments must
-/// configure a nonce store; otherwise replay protection fails closed.
+/// Claim the authenticated service, key and nonce across deliveries.
 pub(super) async fn verify_nonce_freshness(
     req: &Request,
     nonce_store: Option<&Arc<NonceStore>>,
@@ -283,25 +285,14 @@ pub(super) async fn verify_nonce_freshness(
             message: "replay protection is not configured".to_owned(),
         });
     };
-    let signature_header = req
-        .header::<String>(SIGNATURE_HEADER)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let signature_input = req
-        .header::<String>(SIGNATURE_INPUT_HEADER)
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty());
-    let Some(signature_header) = signature_header else {
-        return Ok(());
-    };
-    let Some(signature_input) = signature_input else {
-        return Ok(());
-    };
-
+    let input = req.header::<String>(SIGNATURE_INPUT_HEADER)
+        .ok_or_else(|| map_signature_input_error(SignatureError::MalformedSignatureInput))?;
+    let parsed = sdk_sig::parse_signature_input(&input).map_err(map_signature_input_error)?;
     let mut hasher = Sha256::new();
-    hasher.update(signature_header.as_bytes());
-    hasher.update([0]);
-    hasher.update(signature_input.as_bytes());
+    for field in [origin_id.as_str(), parsed.key_id.as_str(), parsed.nonce.as_str()] {
+        hasher.update(field.as_bytes());
+        hasher.update([0]);
+    }
     let fingerprint = hex::encode(hasher.finalize());
 
     match nonce_store.observe_async(&fingerprint).await {
@@ -314,7 +305,7 @@ pub(super) async fn verify_nonce_freshness(
             );
             Err(AuthFailure {
                 status: StatusCode::UNAUTHORIZED,
-                code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
+                code: arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID,
                 message: "HTTP Message Signature has already been observed (replay)".to_owned(),
             })
         }

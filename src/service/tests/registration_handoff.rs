@@ -41,8 +41,9 @@ fn sign_handoff_request(seed: [u8; 32], target_uri: &str, body: &[u8]) -> (Strin
     let components = format!(
         "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\")"
     );
+    let nonce = arkret_signatures::http_signature::fresh_transport_nonce().unwrap();
     let parameters = format!(
-        "{components};created={now};expires={};keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
+        "{components};created={now};expires={};nonce=\"{nonce}\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
         now + 300
     );
     let signature_input = format!("sig1={parameters}");
