@@ -16,6 +16,11 @@ use salvo::prelude::*;
 use tokio::task::JoinSet;
 
 fn main() -> Result<()> {
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("floria {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     let loaded_config = Config::load_from_args()?;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

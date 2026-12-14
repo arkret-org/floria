@@ -4,18 +4,10 @@ This runbook covers local-only release-readiness artifacts for floria. It does
 not push container images, create Git tags, publish crates, or attach
 attestations to a registry.
 
-## CI image scan
+## CI image builds
 
-`.github/workflows/docker-images.yml` builds the Docker image into the GitHub
-Actions runner, scans that local image with Trivy, and fails the job on
-`HIGH` or `CRITICAL` vulnerabilities before any registry push step can run. The
-workflow also runs on pull requests; those runs build and scan only.
-
-The Trivy policy is intentionally simple:
-
-```sh
-trivy image --severity HIGH,CRITICAL --exit-code 1 --scanners vuln floria:<local>
-```
+PRs run native container smoke tests. Published builds include BuildKit SBOM and provenance.
+Trivy scanning is available in the local script below.
 
 ## Local artifact script
 
@@ -58,3 +50,5 @@ cosign sign-blob --yes --key .\cosign.key --tlog-upload=false --bundle target/su
 Do not use `cosign attest`, `docker push`, `oras attach`, or Git tags for this
 local readiness slice. Registry attachment and publication are separate release
 steps and are intentionally out of scope here.
+
+[Published images, tag selection and digest pinning](../container-images.md)

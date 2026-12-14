@@ -258,3 +258,10 @@ cannot create or repair an unknown registration.
 The `postgres_registration_identity_rotation_and_removal` regression requires
 `FLORIA_REGISTRATION_TEST_DATABASE_URL` naming an isolated database initialized
 with Coland's initial schema. It never creates SQL files or copies that schema.
+
+## Container images
+
+Before the first stable release or to follow `main`, run `docker pull ghcr.io/arkret-org/floria:edge` (or use `:main`).
+Only the highest stable release marked Latest on GitHub can update `:latest`.
+Pin deployments to `ghcr.io/arkret-org/floria@sha256:<digest>` from the release notes.
+[Tag matrix, registries and token rotation](docs/container-images.md)

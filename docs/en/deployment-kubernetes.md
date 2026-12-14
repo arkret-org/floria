@@ -137,3 +137,5 @@ flushes its in-flight batch before the SIGTERM grace window ends, and
 the dedup cache is rebuilt from Redis on first request. Keep
 `terminationGracePeriodSeconds` at least 2x your retry queue
 `poll_interval_ms` so an in-flight batch can complete.
+
+[Published images, tag selection and digest pinning](../container-images.md)
