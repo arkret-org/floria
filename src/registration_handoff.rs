@@ -453,8 +453,7 @@ impl RegistrationHandoffStore {
                             .map(|row| row.get::<_, String>(0))
                             .collect::<Vec<_>>();
                         if let Some(predecessor_id) = supersedes_registration_id {
-                            if active_registration_ids.as_slice()
-                                != [predecessor_id.as_str()]
+                            if active_registration_ids.iter().any(|id| id != predecessor_id.as_str())
                             {
                                 bail!(ConflictMarker);
                             }
@@ -467,7 +466,6 @@ impl RegistrationHandoffStore {
                             .ok_or(ConflictMarker)?;
                             if predecessor.state != PushRegistrationHandoffState::Active.as_str()
                                 || predecessor.device_id != request.device_id().as_str()
-                                || predecessor.push_target_id != request.push_target_id().as_str()
                                 || predecessor.successor_registration_id.is_some()
                             {
                                 bail!(ConflictMarker);
@@ -1057,7 +1055,7 @@ mod tests {
         let successor: PushRegistrationHandoffRequestBody =
             serde_json::from_value(serde_json::json!({
                 "registration_id": successor_id,
-                "push_target_id": target,
+                "push_target_id": "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 "device_id": device,
                 "state": "active",
                 "push_key": "rotated-provider-secret",
