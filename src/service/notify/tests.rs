@@ -32,9 +32,6 @@ fn notify_request_with_wakeup_kind(kind: &str) -> arkret_models_integration::Pus
             }],
             ..arkret_models_integration::PushNotificationEnvelope::default()
         },
-        event_kind: None,
-        reason_code: None,
-        audit_envelope: None,
     }
 }
 
@@ -67,7 +64,7 @@ fn targeted_and_productivity_wakeup_kinds_match_sdk_allow_list() {
 #[test]
 fn notify_ingress_rejects_removed_timing_hint() {
     let mut raw = serde_json::to_value(notify_request_with_wakeup_kind("message")).unwrap();
-    raw["notification"]["timing_profile_hint"] = json!("default");
+    raw["timing_profile_hint"] = json!("default");
     assert!(
         serde_json::from_value::<arkret_models_integration::PushNotifyRequestBody>(raw).is_err()
     );
@@ -101,9 +98,10 @@ fn blind_profile_rejects_all_eleven_visible_metadata_fields() {
         }),
         ("sender_actor_id", {
             let mut n = notify_request_with_wakeup_kind("message").notification;
-            n.sender_actor_id = Some(
-                arkret_wire::DidCoreId::new("ak:did_core:web:alice.example".to_owned()).unwrap(),
-            );
+            n.sender_actor_id = Some(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+                "ak:did_core:web:alice.example".parse().unwrap(),
+                "ak:did_core:web:station.example".parse().unwrap(),
+            )));
             n
         }),
         ("strand_id", {

@@ -106,10 +106,6 @@ async fn canonical_replay_preserves_array_order() {
         "ak:device:0196419b-0000-7000-8000-000000000002",
     );
     let first = r#"{
-            "notification": {
-                "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
-                "message_id": "ak:message:AevYtAp_mjd9pPNtsNoiquL8rnoJUC0S0gYtV6_SwmD1",
-                "strand_id": "ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD",
                 "route_tokens": {
                     "realm_route_token": "realm_route_token_000000001"
                 },
@@ -121,10 +117,8 @@ async fn canonical_replay_preserves_array_order() {
                     {"device_id": "ak:device:0196419b-0000-7000-8000-000000000001"},
                     {"device_id": "ak:device:0196419b-0000-7000-8000-000000000002"}
                 ]
-            }
         }"#;
     let second = r#"{
-            "notification": {
                 "devices": [
                     {"device_id": "ak:device:0196419b-0000-7000-8000-000000000002"},
                     {"device_id": "ak:device:0196419b-0000-7000-8000-000000000001"}
@@ -135,11 +129,7 @@ async fn canonical_replay_preserves_array_order() {
                 "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
                 "route_tokens": {
                     "realm_route_token": "realm_route_token_000000001"
-                },
-                "strand_id": "ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD",
-                "message_id": "ak:message:AevYtAp_mjd9pPNtsNoiquL8rnoJUC0S0gYtV6_SwmD1",
-                "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS"
-            }
+                }
         }"#;
 
     for (request_body, status) in [(first, StatusCode::OK), (second, StatusCode::CONFLICT)] {

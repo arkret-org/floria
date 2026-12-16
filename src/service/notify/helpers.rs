@@ -121,41 +121,6 @@ fn tenant_push_key_rate_limit_subject(tenant: &str, push_key_hash: &str) -> Stri
     )
 }
 
-pub(super) fn optional_owned_string(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-fn audit_event_type(event: &AuditEvent) -> &'static str {
-    match event {
-        AuditEvent::PolicyAccess { .. } => "policy_access",
-        AuditEvent::RejectedDevices { .. } => "rejected_devices",
-    }
-}
-
-pub(super) async fn record_required_audit_event(
-    state: &Arc<AppState>,
-    event: &AuditEvent,
-) -> Result<(), String> {
-    let event_type = audit_event_type(event);
-    let Some(sink) = state.audit_sink.as_ref() else {
-        app_metrics::audit_divert(event_type, "unconfigured");
-        return Err("audit sink is not configured".to_owned());
-    };
-    match sink.record(event).await {
-        Ok(()) => {
-            app_metrics::audit_divert(event_type, "success");
-            Ok(())
-        }
-        Err(error) => {
-            app_metrics::audit_divert(event_type, "failure");
-            Err(error.to_string())
-        }
-    }
-}
-
 async fn record_rejected_devices_audit(
     state: &Arc<AppState>,
     request_id: &str,

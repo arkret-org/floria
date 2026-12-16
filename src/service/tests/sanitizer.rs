@@ -19,7 +19,7 @@ async fn sanitizer_rejects_binding_proof_signature() {
     )]);
 
     let mut body = payload(vec![device("com.example.app", "x-token")]);
-    body["notification"]["binding_proof"] = json!({
+    body["binding_proof"] = json!({
         "signature": "deadbeef",
     });
 
@@ -44,7 +44,7 @@ async fn sanitizer_rejects_subject_proof_signature() {
     )]);
 
     let mut body = payload(vec![device("com.example.app", "x-token")]);
-    body["notification"]["subject_proof"] = json!({
+    body["subject_proof"] = json!({
         "signature": "deadbeef",
     });
 

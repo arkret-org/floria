@@ -215,7 +215,7 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
             ("app_id", json!("com.attacker.app")),
             ("push_key", json!("unregistered-provider-token")),
             ("platform", json!("apns")),
-            ("visible_notification_opt_in", json!(true)),
+            ("visible_notification_opted_in", json!(true)),
         ] {
             let mut candidate = base.clone();
             candidate[field] = value;
@@ -238,9 +238,9 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
     ] {
         let mut body = payload(vec![device("com.example.app", "registered-route-only")]);
         if removed_field == "timing_profile_hint" {
-            body["notification"][removed_field] = json!("immediate");
+            body[removed_field] = json!("immediate");
         } else {
-            body["notification"]["route_tokens"][removed_field] = json!([]);
+            body["route_tokens"][removed_field] = json!([]);
         }
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
@@ -396,7 +396,7 @@ async fn postgres_multi_process_mixed_device_replay() {
     if child.is_some() {
         return;
     }
-    body["reason_code"] = json!("historical_only");
+    body["wakeup_kind"] = json!("mention");
     let conflict = authenticated_notify_request(endpoint)
         .json(&body)
         .send(&service)

@@ -191,7 +191,7 @@
               ]
             },
             "gateway_service_resolution": {
-              "description": "Complete authenticated method evidence served by ak.open.service.read.resolution.v1. Its DID, service kind, terminal coordinates and ArkretService endpoint must match this Gateway configuration.",
+              "description": "Complete authenticated method evidence served by ak.open.service.resolution.resource.get.v1. Its DID, service kind, terminal coordinates and ArkretService endpoint must match this Gateway configuration.",
               "type": [
                 "object",
                 "null"
@@ -232,8 +232,7 @@
                 "redis_failure_policy": {
                   "default": "strict",
                   "enum": [
-                    "strict",
-                    "permissive"
+                    "strict"
                   ],
                   "type": "string"
                 },
@@ -267,7 +266,7 @@
             },
             "replay_window_seconds": {
               "default": 0,
-              "description": "How long to remember a verified Signature fingerprint for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis.",
+              "description": "Retention of the verified signer, key and nonce (minimum 61 seconds) for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis.",
               "minimum": 0,
               "type": "integer"
             },

@@ -106,7 +106,7 @@ pub(super) fn verify_message_signature(
             )
         })
         .collect();
-    let registration = arkret_wire::ServiceOperationId::EdgePushCommandApplyRegistrationV1
+    let registration = arkret_wire::ServiceOperationId::EdgePushRegistrationCommandApplyV1
         .matches_http_request(req.method().as_str(), req.uri().path());
     // Registration replay uses the signed body. Notify always requires an
     // Idempotency-Key, and a supplied key on registration must also be signed.

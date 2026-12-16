@@ -438,12 +438,21 @@ fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> V
         }]
     });
     let obj = notification.as_object_mut().unwrap();
+    if extra_notification_fields.contains_key("sender_actor_display_name") {
+        obj.insert(
+            "realm_id".into(),
+            json!("ak:realm:AYZQCyAMEvY_8vHSQUIly6vISE8zV9kwLHkd17skJdyW"),
+        );
+        obj.insert(
+            "event_id".into(),
+            json!("ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS"),
+        );
+        obj.insert("sender_actor_id".into(),json!({"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}}));
+    }
     obj.extend(extra_notification_fields);
     // The push notify endpoint schema keeps transport fields (operation_id / origin_id /
     // destination_id) ride HTTP headers, not the body.
-    json!({
-        "notification": notification,
-    })
+    notification
 }
 
 #[tokio::test]
@@ -580,8 +589,7 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
         .clone(),
     );
 
-    body["notification"]["devices"][0]["device_id"] =
-        json!("ak:device:0196419b-0000-7000-8000-000000000a12");
+    body["devices"][0]["device_id"] = json!("ak:device:0196419b-0000-7000-8000-000000000a12");
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
         .add_header("authorization", "Bearer secret-token", true)

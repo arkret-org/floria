@@ -735,7 +735,7 @@ mod tests {
             "push_key": "provider-secret",
             "platform": "apns",
             "app_id": "org.arkret.fixture",
-            "visible_notification_opt_in": false
+            "visible_notification_opted_in": false
         }))
         .unwrap()
     }
@@ -849,7 +849,7 @@ mod tests {
                 "push_key": "provider-secret",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false
+                "visible_notification_opted_in": false
             }))
             .unwrap();
         let first = store
@@ -886,7 +886,7 @@ mod tests {
                 "push_key": "different-secret",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false
+                "visible_notification_opted_in": false
             }))
             .unwrap();
         assert!(matches!(
@@ -937,7 +937,7 @@ mod tests {
                 "push_key": "provider-invalid-secret",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false
+                "visible_notification_opted_in": false
             }))
             .unwrap();
         store
@@ -1036,7 +1036,7 @@ mod tests {
                 "push_key": "tenant-local-provider-secret",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false
+                "visible_notification_opted_in": false
             }))
             .unwrap();
 
@@ -1061,7 +1061,7 @@ mod tests {
                 "push_key": "rotated-provider-secret",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": true,
+                "visible_notification_opted_in": true,
                 "supersedes_registration_id": predecessor.registration_id()
             }))
             .unwrap();
@@ -1116,7 +1116,7 @@ mod tests {
                 "push_key": "cross-tenant-attempt",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false,
+                "visible_notification_opted_in": false,
                 "supersedes_registration_id": predecessor.registration_id()
             }))
             .unwrap();

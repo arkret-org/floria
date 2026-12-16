@@ -7,7 +7,7 @@ use crate::AppState;
 
 pub(super) const OPERATION_BINDING: arkret_wire::OperationBindingPair =
     arkret_wire::OperationBindingPair {
-        operation_id: arkret_wire::ServiceOperationId::OpenServiceReadResolutionV1,
+        operation_id: arkret_wire::ServiceOperationId::OpenServiceResolutionResourceGetV1,
         binding_kind: arkret_wire::BindingKind::HttpJson,
     };
 

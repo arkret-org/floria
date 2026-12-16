@@ -413,14 +413,14 @@ pub(super) fn supports_http_operation(state: &AppState, operation: ServiceOperat
         ServiceOperationId::ServerReadDescribeV1 | ServiceOperationId::EdgePushCommandNotifyV1 => {
             true
         }
-        ServiceOperationId::EdgePushCommandApplyRegistrationV1 => {
+        ServiceOperationId::EdgePushRegistrationCommandApplyV1 => {
             registration_handoff_bundle_if_ready(
                 state.registration_handoff.is_some() && state.gateway_service_resolution.is_some(),
                 &HANDOFF_BINDINGS,
             )
             .is_some()
         }
-        ServiceOperationId::OpenServiceReadResolutionV1 => {
+        ServiceOperationId::OpenServiceResolutionResourceGetV1 => {
             state.gateway_service_resolution.is_some()
         }
         _ => false,

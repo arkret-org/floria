@@ -292,8 +292,7 @@ mod tests {
     fn notify_request_accepts_cx_push_notify_contract_metadata() {
         let request: arkret_models_integration::PushNotifyRequestBody =
             serde_json::from_value(json!({
-                "event_kind": "ak.message",
-                "notification": {
+                "sender_actor_id":arkret_wire::ActorId::account(arkret_wire::AccountId::new("ak:did_core:web:alice.example".parse().unwrap(),"ak:did_core:web:station.example".parse().unwrap())),
                     "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
                     "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
                     "wakeup_kind": "message",
@@ -304,11 +303,10 @@ mod tests {
                     "devices": [{
                         "device_id": "ak:device:0196419b-0000-7000-8000-000000000004"
                     }]
-                }
             }))
             .unwrap();
 
-        assert_eq!(request.event_kind.as_deref(), Some("ak.message"));
+        arkret_models_integration::validate_push_notify_contract_shape(&request).unwrap();
         assert_eq!(
             request.notification.realm_id(),
             Some("ak:realm:AYZQCyAMEvY_8vHSQUIly6vISE8zV9kwLHkd17skJdyW")
@@ -331,7 +329,7 @@ mod tests {
             let err =
                 serde_json::from_value::<arkret_models_integration::PushNotifyRequestBody>(json!({
                     field: "x",
-                    "notification": { "devices": [] }
+                    "devices": []
                 }))
                 .unwrap_err();
             assert!(

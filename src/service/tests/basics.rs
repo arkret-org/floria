@@ -195,7 +195,7 @@ async fn describe_separates_claim_levels() {
     // T6.1 — push gateway describe response MUST partition into
     // wire-callable operations + claim-level arrays. floria has no
     // production posture is explicit, so the default service is described as
-    // development-mode; the invariant (development_mode=true =>
+    // development-mode; the invariant (development_only=true =>
     // verified_profiles=[]) is exercised directly — an empty list means no
     // cotest_verified entry can leak into a dev posture.
     let service = describe_test_service(vec![(
@@ -228,7 +228,7 @@ async fn describe_separates_claim_levels() {
 
     assert_eq!(body["interop_surfaces"], json!([]));
 
-    assert!(body["development_mode"].is_boolean());
+    assert!(body["development_only"].is_boolean());
 }
 
 #[tokio::test]
@@ -638,7 +638,7 @@ async fn describe_emits_configured_trust_domain_and_rate_limit_entries() {
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body: Value = response.take_json().await.unwrap();
     assert_eq!(body["trust_domain"], json!("ak:trust_domain:acme.example"));
-    assert_eq!(body["development_mode"], json!(false));
+    assert_eq!(body["development_only"], json!(false));
     let entries = body["rate_limit_policy"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(

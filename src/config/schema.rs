@@ -200,7 +200,7 @@ fn notify_auth_schema() -> Value {
             },
             "gateway_service_resolution": {
                 "type": ["object", "null"],
-                "description": "Complete authenticated method evidence served by ak.open.service.read.resolution.v1. Its DID, service kind, terminal coordinates and ArkretService endpoint must match this Gateway configuration."
+                "description": "Complete authenticated method evidence served by ak.open.service.resolution.resource.get.v1. Its DID, service kind, terminal coordinates and ArkretService endpoint must match this Gateway configuration."
             },
             "require_message_signatures": {"type": "boolean", "default": false},
             "signature_max_skew_seconds": {"type": "integer", "minimum": 1, "default": 300},

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arkret_models_integration::{
-    AgentEventRouting, PushGatewaySubmissionOutcome, PushNotificationEnvelope,
-    PushNotifyReasonCode, classify_agent_event_kind, validate_push_notify_contract_shape,
+    PushGatewaySubmissionOutcome, PushNotificationEnvelope, PushNotifyReasonCode,
+    validate_push_notify_contract_shape,
 };
 use salvo::http::header::{HeaderName, HeaderValue};
 use salvo::http::{ParseError, StatusCode};
@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::MAX_REQUEST_SIZE;
 use super::metrics::finish_error;
-use crate::audit::AuditEvent;
 use crate::auth::authenticate_notify_request;
 use crate::models::{DeviceExt, PushNotifyHttpResponse};
 use crate::{AppState, metrics as app_metrics};
@@ -25,9 +24,8 @@ mod tests;
 
 pub(super) use helpers::idempotency_cache_key;
 use helpers::{
-    finish_standard_notify_json, notify_rate_limit_checks, optional_owned_string,
-    record_rejected_devices_audit_or_finish, record_required_audit_event, rejected_device,
-    request_hash, resolve_idempotency_key,
+    finish_standard_notify_json, notify_rate_limit_checks, record_rejected_devices_audit_or_finish,
+    rejected_device, request_hash, resolve_idempotency_key,
 };
 use validation::{
     BLIND_PROFILE_PLAINTEXT_REASON, notification_has_visible_metadata,
@@ -36,11 +34,6 @@ use validation::{
 
 use crate::retry_queue::{Decision, RetryEnvelope, RetryQueue, Submission};
 
-/// `reason_code=historical_only` short-circuits coland's diagnostic replay.
-/// floria MUST NOT fan the request out a second time; it answers 200 with one
-/// duplicate gateway outcome per input device and no provider retries.
-const HISTORICAL_ONLY_REASON: &str = "historical_only";
-
 fn push_target_id(notification: &PushNotificationEnvelope) -> arkret_wire::PushTargetId {
     notification
         .push_target_id
@@ -48,26 +41,8 @@ fn push_target_id(notification: &PushNotificationEnvelope) -> arkret_wire::PushT
         .expect("validated notify request has a push_target_id")
 }
 
-fn no_fanout_outcomes(
-    notification: &PushNotificationEnvelope,
-) -> Vec<PushGatewaySubmissionOutcome> {
-    notification
-        .devices
-        .iter()
-        .map(|device| PushGatewaySubmissionOutcome::duplicate(device.device_id.clone()))
-        .collect()
-}
-
 fn duration_millis(duration: Duration) -> u64 {
     duration.as_millis().clamp(1, u64::MAX as u128) as u64
-}
-
-fn no_fanout_response(
-    request_id: &str,
-    notification: &PushNotificationEnvelope,
-) -> PushNotifyHttpResponse {
-    let outcomes = no_fanout_outcomes(notification);
-    PushNotifyHttpResponse::new(request_id, push_target_id(notification), outcomes)
 }
 
 #[handler]
@@ -284,141 +259,6 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         started,
     };
     if receipt.resolve(None, res).await {
-        return;
-    }
-    match request.reason_code.as_ref().map(|reason| reason.as_str()) {
-        None => {}
-        Some(value) if value == HISTORICAL_ONLY_REASON => {
-            tracing::info!(
-                request_id = %request_id,
-                "answering 200 no-fanout ack for reason_code=historical_only"
-            );
-            let response = no_fanout_response(&request_id, &request.notification);
-            receipt.resolve(Some((response, Vec::new())), res).await;
-            return;
-        }
-        Some(_) => {
-            finish_error(
-                res,
-                StatusCode::BAD_REQUEST,
-                arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
-                "reason_code is only valid as `historical_only` on /push/notify",
-                None,
-                Some(&request_id),
-                started,
-            );
-            return;
-        }
-    }
-    // Route registered Personal Agent event kinds without provider fanout.
-    //
-    // The SDK classifies Agent event kinds. Floria does not
-    // surface any of them onto user-device push by default:
-    //
-    //   * `ak.self.agent.{pause, resume, deactivate}` — durable lifecycle. Silently consumed: 200
-    //     OK + zero fanout. Current lifecycle and participation admission are evaluated by the
-    //     upstream Sync / notification service before it constructs this closed push envelope.
-    //   * `ak.agent.{action_request, action_approve, action_reject}` — actor-private. Dropped: 200
-    //     OK + zero fanout. A future opt-in subscription gate may upgrade specific kinds onto a
-    //     dedicated agent-runtime endpoint, but until that mechanism exists the default is drop.
-    //
-    // Either case answers 200 so the caller's pipeline advances, with
-    // one duplicate gateway outcome per input device and no new route takeover.
-    if let Some(kind) = request.event_kind.as_deref()
-        && let Some(routing) = classify_agent_event_kind(kind.trim())
-    {
-        match routing {
-            AgentEventRouting::DurableLifecycle => {
-                tracing::info!(
-                    request_id = %request_id,
-                    event_kind = %kind,
-                    "answering 200 no-fanout ack: durable agent lifecycle \
-                     event silently consumed (current lifecycle and participation \
-                     admission remain upstream)"
-                );
-            }
-            AgentEventRouting::ActorPrivateDrop => {
-                tracing::info!(
-                    request_id = %request_id,
-                    event_kind = %kind,
-                    "answering 200 no-fanout ack: actor_private agent event \
-                     dropped by default (no controller-private subscription \
-                     mechanism wired up yet)"
-                );
-            }
-        }
-        let response = no_fanout_response(&request_id, &request.notification);
-        receipt.resolve(Some((response, Vec::new())), res).await;
-        return;
-    }
-    // Any other `event_kind` string falls through — floria does not
-    // gate non-agent kinds at this layer.
-    // Round 4 — route `ak.audit.policy_access{access_kind=
-    // e2ee_late_recovery}` to the audit pipeline, NOT to push. floria
-    // writes the audit event first, then acks 200 so the caller's
-    // pipeline advances. It does not do push fanout for this shape.
-    if let Some(audit_envelope) = request.audit_envelope.as_ref() {
-        let access_kind = audit_envelope.access_kind.trim();
-        if access_kind.is_empty() {
-            finish_error(
-                res,
-                StatusCode::BAD_REQUEST,
-                arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
-                "audit_envelope.access_kind must be a non-empty string",
-                None,
-                Some(&request_id),
-                started,
-            );
-            return;
-        }
-        let late_recovery_original_event_id = optional_owned_string(
-            audit_envelope
-                .late_recovery_original_event_id
-                .as_ref()
-                .map(arkret_wire::EventId::as_str),
-        );
-        if access_kind == "e2ee_late_recovery" && late_recovery_original_event_id.is_none() {
-            finish_error(
-                res,
-                StatusCode::BAD_REQUEST,
-                arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
-                "audit_envelope.late_recovery_original_event_id is required for e2ee_late_recovery",
-                None,
-                Some(&request_id),
-                started,
-            );
-            return;
-        }
-        let audit_event = AuditEvent::PolicyAccess {
-            request_id: request_id.clone(),
-            origin_id: caller.origin_id.clone(),
-            destination_id: caller.destination_id.clone(),
-            access_kind: access_kind.to_owned(),
-        };
-        if let Err(message) = record_required_audit_event(&state, &audit_event).await {
-            tracing::error!(
-                request_id = %request_id,
-                error = %message,
-                "failed to write policy_access audit event"
-            );
-            finish_error(
-                res,
-                StatusCode::SERVICE_UNAVAILABLE,
-                arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
-                &message,
-                None,
-                Some(&request_id),
-                started,
-            );
-            return;
-        }
-        tracing::info!(
-            request_id = %request_id,
-            access_kind = %access_kind,
-            "answering 200 audit-pipeline ack after audit sink write; SKIPPING push fanout"
-        );
-        let response = no_fanout_response(&request_id, &request.notification);
-        receipt.resolve(Some((response, Vec::new())), res).await;
         return;
     }
     let notification = request.notification;

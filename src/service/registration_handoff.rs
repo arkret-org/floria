@@ -17,7 +17,7 @@ use crate::registration_handoff::ApplyRegistrationError;
 /// maintaining a second, handwritten operation list.
 pub(super) const OPERATION_BINDING: arkret_wire::OperationBindingPair =
     arkret_wire::OperationBindingPair {
-        operation_id: arkret_wire::ServiceOperationId::EdgePushCommandApplyRegistrationV1,
+        operation_id: arkret_wire::ServiceOperationId::EdgePushRegistrationCommandApplyV1,
         binding_kind: arkret_wire::BindingKind::HttpJson,
     };
 

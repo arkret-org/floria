@@ -86,10 +86,9 @@ pub(super) fn validate_plaintext_identity_metadata(
         validate_plaintext_identity_string("notification.realm_id", realm_id.as_str())?;
     }
     if let Some(sender_actor_id) = notification.sender_actor_id.as_ref() {
-        validate_plaintext_identity_string(
-            "notification.sender_actor_id",
-            sender_actor_id.as_str(),
-        )?;
+        sender_actor_id
+            .validate()
+            .map_err(|error| error.to_string())?;
     }
     validate_optional_plaintext_identity_string(
         "notification.sender_actor_display_name",

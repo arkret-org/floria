@@ -212,10 +212,6 @@ pub(super) fn payload(devices: Vec<Value>) -> Value {
     // body. Gateway-internal routing ids (realm_id / circle_id / ...) live
     // under notification.route_tokens.
     json!({
-        "notification": {
-            "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
-            "message_id": "ak:message:AevYtAp_mjd9pPNtsNoiquL8rnoJUC0S0gYtV6_SwmD1",
-            "strand_id": "ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD",
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
             },
@@ -224,14 +220,21 @@ pub(super) fn payload(devices: Vec<Value>) -> Value {
 
             "push_hint": "new_message",
             "devices": devices
-        }
     })
 }
 
 pub(super) fn visible_payload(devices: Vec<Value>) -> Value {
     let mut body = payload(devices);
-    body["notification"]["strand_title"] = json!("Engineering");
-    body["notification"]["sender_actor_display_name"] = json!("Alice");
+    body["event_id"] = json!("ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS");
+    body["message_id"] = json!("ak:message:AevYtAp_mjd9pPNtsNoiquL8rnoJUC0S0gYtV6_SwmD1");
+    body["strand_id"] = json!("ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD");
+    body["realm_id"] = json!("ak:realm:AYZQCyAMEvY_8vHSQUIly6vISE8zV9kwLHkd17skJdyW");
+    body["sender_actor_id"] = json!(arkret_wire::ActorId::account(arkret_wire::AccountId::new(
+        "ak:did_core:web:alice.example".parse().unwrap(),
+        "ak:did_core:web:station.example".parse().unwrap()
+    )));
+    body["strand_title"] = json!("Engineering");
+    body["sender_actor_display_name"] = json!("Alice");
     body
 }
 

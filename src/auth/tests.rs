@@ -123,7 +123,6 @@ async fn http_message_signature_authenticates_notify_request() {
     principal.signature_public_key_hex = Some(public_key_hex);
     let (service, device_id) = test_service_with_principal(principal);
     let body = json!({
-        "notification": {
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
             },
@@ -134,7 +133,6 @@ async fn http_message_signature_authenticates_notify_request() {
             "devices": [{
                 "device_id": device_id
             }]
-        }
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let (content_digest, signature_input, signature) = sign_request(
@@ -179,7 +177,6 @@ async fn mtls_profile_authenticates_notify_request() {
     principal.mtls_cert_fingerprints = vec!["aa:bb:cc".to_owned()];
     let (service, device_id) = test_service_with_principal(principal);
     let body = json!({
-        "notification": {
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
             },
@@ -190,7 +187,6 @@ async fn mtls_profile_authenticates_notify_request() {
             "devices": [{
                 "device_id": device_id
             }]
-        }
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let (content_digest, signature_input, signature) = sign_request(
@@ -236,7 +232,6 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
     principal.require_mtls = true;
     let (service, device_id) = test_service_with_principal(principal);
     let body = json!({
-        "notification": {
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
             },
@@ -247,7 +242,6 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
             "devices": [{
                 "device_id": device_id
             }]
-        }
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
     let (content_digest, signature_input, signature) = sign_request(
@@ -303,7 +297,6 @@ async fn rejects_tampered_body() {
     principal.signature_public_key_hex = Some(public_key_hex);
     let (service, device_id) = test_service_with_principal(principal);
     let body = json!({
-        "notification": {
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
             },
@@ -314,7 +307,6 @@ async fn rejects_tampered_body() {
             "devices": [{
                 "device_id": device_id
             }]
-        }
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
     // Sign one body, send a *different* body — content-digest

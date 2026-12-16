@@ -758,7 +758,7 @@ mod tests {
             "push_key": push_key,
             "platform": "apns",
             "app_id": "org.arkret.fixture",
-            "visible_notification_opt_in": false,
+            "visible_notification_opted_in": false,
             "supersedes_registration_id": supersedes_registration_id
         }))
         .unwrap()
@@ -893,7 +893,7 @@ mod tests {
                 "push_key": "provider-secret-never-persisted-in-retry",
                 "platform": "apns",
                 "app_id": "org.arkret.fixture",
-                "visible_notification_opt_in": false
+                "visible_notification_opted_in": false
             }))
             .unwrap();
         store

@@ -24,7 +24,7 @@ fn body() -> Value {
         "state": "active",
         "push_key": "provider-secret",
         "app_id": "org.arkret.fixture",
-        "visible_notification_opt_in": false
+        "visible_notification_opted_in": false
     })
 }
 

@@ -378,13 +378,13 @@ async fn notify_rejects_sender_identity_for_unauthorized_service() {
         restricted_notify_auth_config(),
     );
     let mut request_body = payload(vec![device("com.example.app", "accept")]);
-    request_body["notification"]["strand_title"] = Value::Null;
-    request_body["notification"]["realm_title"] = Value::Null;
-    request_body["notification"]["sender_actor_display_name"] = Value::Null;
+    request_body["strand_title"] = Value::Null;
+    request_body["realm_title"] = Value::Null;
+    request_body["sender_actor_display_name"] = Value::Null;
     // The bare `sender` field has been removed from the wire model. Sending it is now a hard schema
     // violation at deserialization (`deny_unknown_fields`) — a stronger,
     // earlier rejection than the old blind-profile plaintext gate.
-    request_body["notification"]["sender"] = json!("@alice:example.com");
+    request_body["sender"] = json!("@alice:example.com");
 
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
@@ -417,10 +417,10 @@ async fn notify_rejects_target_did_for_unauthorized_service() {
         restricted_notify_auth_config(),
     );
     let mut request_body = payload(vec![device("com.example.app", "accept")]);
-    request_body["notification"]["strand_title"] = Value::Null;
-    request_body["notification"]["realm_title"] = Value::Null;
-    request_body["notification"]["sender_actor_display_name"] = Value::Null;
-    request_body["notification"]["content"] = json!({
+    request_body["strand_title"] = Value::Null;
+    request_body["realm_title"] = Value::Null;
+    request_body["sender_actor_display_name"] = Value::Null;
+    request_body["content"] = json!({
         "target_did": "did:web:bob.example.com"
     });
 
@@ -462,10 +462,10 @@ async fn notify_rejects_nested_did_literal_for_unauthorized_service() {
         restricted_notify_auth_config(),
     );
     let mut request_body = payload(vec![device("com.example.app", "accept")]);
-    request_body["notification"]["strand_title"] = Value::Null;
-    request_body["notification"]["realm_title"] = Value::Null;
-    request_body["notification"]["sender_actor_display_name"] = Value::Null;
-    request_body["notification"]["content"] = json!({
+    request_body["strand_title"] = Value::Null;
+    request_body["realm_title"] = Value::Null;
+    request_body["sender_actor_display_name"] = Value::Null;
+    request_body["content"] = json!({
         "call_wakeup": {
             "relay_username": "did:web:relay.example.com"
         }
