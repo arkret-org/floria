@@ -222,11 +222,9 @@ fn blind_identity_guard_blocks_arkret_typed_id_prefixes() {
     ] {
         let mut notification = notify_request_with_wakeup_kind("message").notification;
         notification.strand_title = Some(leaked.to_owned());
-        let err = super::validation::validate_plaintext_identity_metadata(
-            &notification,
-            &blind_caller,
-        )
-        .unwrap_err();
+        let err =
+            super::validation::validate_plaintext_identity_metadata(&notification, &blind_caller)
+                .unwrap_err();
         assert!(err.contains("Arkret") || err.contains("typed ID"), "{err}");
     }
 }

@@ -261,9 +261,10 @@ fn readyz_response(state: &AppState, res: &mut Response) {
 
 fn evaluate_pq_tls_probe(state: &AppState) -> Result<Option<String>, String> {
     let required = crate::config::requires_pq_tls_probe(&state.deployment_profiles);
-    let configured = state.pq_hybrid_tls_probe.clone().or_else(|| {
-        std::env::var(crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV).ok()
-    });
+    let configured = state
+        .pq_hybrid_tls_probe
+        .clone()
+        .or_else(|| std::env::var(crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV).ok());
     match configured {
         Some(value) if crate::config::is_valid_pq_tls_probe_value(&value) => {
             Ok(Some(value.trim().to_owned()))

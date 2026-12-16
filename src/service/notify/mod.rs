@@ -30,17 +30,16 @@ use helpers::{
     request_hash, resolve_idempotency_key,
 };
 use validation::{
-    BLIND_PROFILE_PLAINTEXT_REASON, notification_has_visible_metadata, validate_notification_contract,
-    validate_plaintext_identity_metadata,
+    BLIND_PROFILE_PLAINTEXT_REASON, notification_has_visible_metadata,
+    validate_notification_contract, validate_plaintext_identity_metadata,
 };
 
 use crate::retry_queue::{Decision, RetryEnvelope, RetryQueue, Submission};
 
-/// Round 4 — `reason_code=historical_only` short-circuits coland's
-/// diagnostic replay. floria MUST NOT fan the request out a second
-/// time; it answers 200 with one duplicate gateway outcome per input
-/// device and no provider retries. The wire constant comes from the SDK.
-const HISTORICAL_ONLY_REASON: &str = arkret_wire::ReasonCode::HISTORICAL_ONLY;
+/// `reason_code=historical_only` short-circuits coland's diagnostic replay.
+/// floria MUST NOT fan the request out a second time; it answers 200 with one
+/// duplicate gateway outcome per input device and no provider retries.
+const HISTORICAL_ONLY_REASON: &str = "historical_only";
 
 fn push_target_id(notification: &PushNotificationEnvelope) -> arkret_wire::PushTargetId {
     notification
@@ -588,8 +587,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         let providers = state.registry.find_pushkins(app);
         let reason = if app.is_empty() || device.push_key().is_none_or(str::is_empty) {
             Some(PushNotifyReasonCode::PushTokenInvalid)
-        } else if (visible_request && !device.visible_notification_opt_in())
-            || providers.len() != 1
+        } else if (visible_request && !device.visible_notification_opt_in()) || providers.len() != 1
         {
             Some(PushNotifyReasonCode::UnsupportedProfile)
         } else {

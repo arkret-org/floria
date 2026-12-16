@@ -8,7 +8,7 @@ use arkret_models_integration::{
     PushRegistrationHandoffRequestBody, PushRegistrationHandoffResponseBody,
     PushRegistrationHandoffState, PushRegistrationInstallationReceipt, PushRegistrationRecord,
 };
-use arkret_wire::{Audience, DidCoreId, DidUrl, Hash, PayloadProof, proof_kind};
+use arkret_wire::{Audience, DidCoreId, DidUrl, Hash, PayloadProof};
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
@@ -543,21 +543,21 @@ impl RegistrationHandoffStore {
             destination_gateway_id: self.gateway_id.clone(),
             stored_at,
             proof: PayloadProof {
-                kind: proof_kind::DETACHED_JWS.to_owned(),
                 verification_method: self.verification_method.clone(),
-                payload_digest: request_digest,
+                payload_digest: Some(request_digest),
                 created_at: stored_at,
                 domain: None,
                 audience: Some(Audience::Single(source.as_str().to_owned())),
                 proof_purpose: None,
-                jws: "eyJhbGciOiJFZDI1NTE5In0..placeholder".to_owned(),
+                signature: None,
+                jws: Some("eyJhbGciOiJFZDI1NTE5In0..placeholder".to_owned()),
             },
         };
-        receipt.proof.payload_digest = receipt.expected_payload_digest()?;
-        receipt.proof.jws = arkret_signatures::sign_ed25519_detached_jws(
+        receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
+        receipt.proof.jws = Some(arkret_signatures::sign_ed25519_detached_jws(
             &self.signing_key,
             &receipt.proof_binding_bytes()?,
-        )?;
+        )?);
         receipt.validate_for_handoff(request, source, &self.gateway_id)?;
         Ok(receipt)
     }

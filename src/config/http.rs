@@ -12,8 +12,7 @@ use super::{
 };
 
 pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
-pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] =
-    ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
+pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] = ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
 pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
     "ak.profile.high_security_organization.v1",
     "ak.profile.sovereign_deployment.v1",
@@ -128,9 +127,8 @@ impl HttpConfig {
             bail!("http.public_base_url must use https when notify_auth.production_mode=true");
         }
         if let Some(trust_domain) = self.trust_domain.as_deref() {
-            arkret_wire::TrustDomainId::new(trust_domain.to_owned()).map_err(|error| {
-                anyhow::anyhow!("http.trust_domain is invalid: {error}")
-            })?;
+            arkret_wire::TrustDomainId::new(trust_domain.to_owned())
+                .map_err(|error| anyhow::anyhow!("http.trust_domain is invalid: {error}"))?;
         } else if self.notify_auth.production_mode {
             bail!("http.trust_domain is required when notify_auth.production_mode=true");
         }

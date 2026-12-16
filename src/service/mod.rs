@@ -145,7 +145,10 @@ async fn operation_binding_middleware(
             StatusCode::NOT_FOUND,
             arkret_wire::Problem::from_code(
                 arkret_wire::error_codes::ErrorCode::UNRECOGNIZED_ENDPOINT,
-                format!("operation `{}` is not enabled on this service", operation.as_str()),
+                format!(
+                    "operation `{}` is not enabled on this service",
+                    operation.as_str()
+                ),
             )
             .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
         );

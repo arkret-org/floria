@@ -190,7 +190,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     );
     arkret_signatures::Ed25519DetachedJwsVerifier::new()
         .verify_detached_jws(
-            &receipt.proof.jws,
+            &receipt.proof.effective_detached_jws().unwrap(),
             &receipt.proof_binding_bytes().unwrap(),
             &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
                 bytes: SigningKey::from_bytes(&[7_u8; 32])

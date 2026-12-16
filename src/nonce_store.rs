@@ -106,7 +106,10 @@ impl NonceStore {
         key_prefix: impl Into<String>,
         failure_policy: RedisFailurePolicy,
     ) -> Result<Self> {
-        anyhow::ensure!(failure_policy.is_strict(), "transport replay protection requires strict Redis admission");
+        anyhow::ensure!(
+            failure_policy.is_strict(),
+            "transport replay protection requires strict Redis admission"
+        );
         let client = redis::Client::open(redis_url).with_context(|| {
             format!(
                 "invalid notify_auth.nonce_store redis_url `{}`",
@@ -120,7 +123,6 @@ impl NonceStore {
                 pool: RedisPool::from_client(client, target_label.clone())?,
                 target_label,
                 key_prefix: crate::config::trimmed_or(&key_prefix.into(), "floria").to_owned(),
-
             }),
         })
     }

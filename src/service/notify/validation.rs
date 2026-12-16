@@ -202,9 +202,7 @@ fn validate_push_hint_and_l10n_key(notification: &PushNotificationEnvelope) -> R
         }
         None => {
             if notification.push_hint_l10n_key.is_some() {
-                return Err(
-                    "push_hint_l10n_key requires push_hint to be \"l10n_key\"".to_owned(),
-                );
+                return Err("push_hint_l10n_key requires push_hint to be \"l10n_key\"".to_owned());
             }
         }
     }

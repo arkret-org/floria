@@ -601,7 +601,10 @@ async fn describe_validates_service_kind_query_parameter() {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_owned();
-    assert!(content_type.contains("application/problem+json"), "{content_type}");
+    assert!(
+        content_type.contains("application/problem+json"),
+        "{content_type}"
+    );
     let body: Value = wrong.take_json().await.unwrap();
     assert_eq!(
         body["type"],
@@ -619,11 +622,14 @@ async fn describe_emits_configured_trust_domain_and_rate_limit_entries() {
     state.notify_auth = production_notify_auth_config();
     state.public_base_url = resolution.projection().unwrap().base_url;
     state.gateway_service_resolution = Some(Arc::new(resolution));
-    state.trust_domain = Some(arkret_wire::TrustDomainId::new("ak:trust_domain:acme.example").unwrap());
+    state.trust_domain =
+        Some(arkret_wire::TrustDomainId::new("ak:trust_domain:acme.example").unwrap());
     let mut rl_config = crate::config::NotifyRateLimitConfig::default();
     rl_config.window_seconds = 30;
     rl_config.per_origin_service = Some(100);
-    state.notify_rate_limiter = Some(Arc::new(crate::rate_limit::NotifyRateLimiter::new(rl_config)));
+    state.notify_rate_limiter = Some(Arc::new(crate::rate_limit::NotifyRateLimiter::new(
+        rl_config,
+    )));
 
     let service = Service::new(build_router(Arc::new(state)));
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
@@ -656,9 +662,15 @@ async fn readyz_enforces_pq_tls_probe_for_sovereign_profiles() {
     let mut missing_resp = TestClient::get("http://127.0.0.1/readyz")
         .send(&missing_service)
         .await;
-    assert_eq!(missing_resp.status_code.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        missing_resp.status_code.unwrap(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     let missing_body: Value = missing_resp.take_json().await.unwrap();
-    assert_eq!(missing_body["checks"]["pq_hybrid_tls_probe"]["ok"], json!(false));
+    assert_eq!(
+        missing_body["checks"]["pq_hybrid_tls_probe"]["ok"],
+        json!(false)
+    );
 
     let registry_ok = PushkinRegistry::new(HashMap::from([(
         "com.example.app".to_owned(),
@@ -674,5 +686,8 @@ async fn readyz_enforces_pq_tls_probe_for_sovereign_profiles() {
     assert_eq!(ok_resp.status_code.unwrap(), StatusCode::OK);
     let ok_body: Value = ok_resp.take_json().await.unwrap();
     assert_eq!(ok_body["checks"]["pq_hybrid_tls_probe"]["ok"], json!(true));
-    assert_eq!(ok_body["checks"]["pq_hybrid_tls_probe"]["status"], json!("x25519mlkem768"));
+    assert_eq!(
+        ok_body["checks"]["pq_hybrid_tls_probe"]["status"],
+        json!("x25519mlkem768")
+    );
 }

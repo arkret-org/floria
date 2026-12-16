@@ -154,7 +154,8 @@ pub(super) fn test_service_with_auth(
     );
     let mut state = AppState::new(Arc::new(registry));
     if notify_auth.gateway_service_did.as_deref() == Some("did:web:push.example.com") {
-        state.trust_domain = Some(arkret_wire::TrustDomainId::new("ak:trust_domain:fixture").unwrap());
+        state.trust_domain =
+            Some(arkret_wire::TrustDomainId::new("ak:trust_domain:fixture").unwrap());
         let resolution = test_gateway_service_resolution();
         notify_auth.gateway_service_resolution = Some(resolution.clone());
         state.public_base_url = "https://push.example.com/".to_owned();

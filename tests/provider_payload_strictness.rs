@@ -606,7 +606,10 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
     );
     let body_json = response.take_json::<Value>().await.unwrap();
     assert_eq!(body_json["outcomes"].as_array().unwrap().len(), 1);
-    assert_eq!(body_json["outcomes"][0]["gateway_status"], json!("rejected"));
+    assert_eq!(
+        body_json["outcomes"][0]["gateway_status"],
+        json!("rejected")
+    );
     assert_eq!(
         body_json["outcomes"][0]["reason_code"],
         json!("unsupported_profile")

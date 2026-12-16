@@ -374,7 +374,10 @@ mod tests {
         let payload =
             build_android_notification_payload(&notification, Map::new(), true, true).unwrap();
 
-        assert_eq!(payload.body.as_deref(), Some("Major Tom started a voice call"));
+        assert_eq!(
+            payload.body.as_deref(),
+            Some("Major Tom started a voice call")
+        );
         assert_eq!(
             payload.data.get("wakeup_kind"),
             Some(&Value::String("call_invite".to_owned()))

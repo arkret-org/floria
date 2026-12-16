@@ -182,8 +182,9 @@ pub(super) fn verified_content_digest(req: &Request, body: &[u8]) -> Result<Stri
 fn map_signature_input_error(err: SignatureError) -> AuthFailure {
     let code = match &err {
         SignatureError::MissingSignatureInputParameter("nonce")
-        | SignatureError::InvalidSignatureInputParameter("nonce") =>
-            arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID,
+        | SignatureError::InvalidSignatureInputParameter("nonce") => {
+            arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID
+        }
         _ => arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
     };
     let message = match err {
@@ -285,11 +286,16 @@ pub(super) async fn verify_nonce_freshness(
             message: "replay protection is not configured".to_owned(),
         });
     };
-    let input = req.header::<String>(SIGNATURE_INPUT_HEADER)
+    let input = req
+        .header::<String>(SIGNATURE_INPUT_HEADER)
         .ok_or_else(|| map_signature_input_error(SignatureError::MalformedSignatureInput))?;
     let parsed = sdk_sig::parse_signature_input(&input).map_err(map_signature_input_error)?;
     let mut hasher = Sha256::new();
-    for field in [origin_id.as_str(), parsed.key_id.as_str(), parsed.nonce.as_str()] {
+    for field in [
+        origin_id.as_str(),
+        parsed.key_id.as_str(),
+        parsed.nonce.as_str(),
+    ] {
         hasher.update(field.as_bytes());
         hasher.update([0]);
     }

@@ -577,14 +577,14 @@ fn sovereign_profile_requires_valid_pq_tls_deployment_probe() {
     let mut config = Config::default();
     config.http.deployment_profiles = vec!["ak.profile.sovereign_deployment.v1".to_owned()];
     let error = config.validate().unwrap_err().to_string();
-    assert!(
-        error.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"),
-        "{error}"
-    );
+    assert!(error.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"), "{error}");
 
     config.http.pq_hybrid_tls_probe = Some("classical-only".to_owned());
     let invalid = config.validate().unwrap_err().to_string();
-    assert!(invalid.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"), "{invalid}");
+    assert!(
+        invalid.contains("ARKRET_PQ_TLS_DEPLOYMENT_PROBE"),
+        "{invalid}"
+    );
 
     for accepted in ["verified", "x25519mlkem768", "tls13+x25519mlkem768"] {
         config.http.pq_hybrid_tls_probe = Some(accepted.to_owned());
