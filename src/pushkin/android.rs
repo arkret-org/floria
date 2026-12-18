@@ -1,4 +1,4 @@
-use arkret_models_integration::PushNotificationEnvelope;
+use arkret_push::PushNotificationEnvelope;
 use serde_json::{Map, Value};
 
 use super::{
@@ -167,7 +167,7 @@ fn fallback_summary(notification: &PushNotificationEnvelope, sender: &str) -> St
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{
+    use arkret_push::{
         PushCounts, PushNotificationEnvelope, PushRegistrationRecord, PushRouteTokens,
     };
 
@@ -202,7 +202,7 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_models_integration::PushRouteToken::new("realm_route_token_000000001")
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
                         .unwrap(),
                 ),
                 ..Default::default()
@@ -216,15 +216,15 @@ mod tests {
             ),
             wakeup_kind: Some("message".to_owned()),
             push_hint: None,
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device().device_id,
             }],
             counts: Some(PushCounts {
-                badge: Some(arkret_models_integration::PushCountIndicator::Bucket(
+                badge: Some(arkret_push::PushCountIndicator::Bucket(
                     "2-5".to_owned(),
                 )),
                 unread_increment_count: Some(2),
-                missed_call: Some(arkret_models_integration::PushCountIndicator::Present(true)),
+                missed_call: Some(arkret_push::PushCountIndicator::Present(true)),
             }),
             ..Default::default()
         }
@@ -325,7 +325,7 @@ mod tests {
                 ),
                 wakeup_kind: Some("member".to_owned()),
                 push_hint: None,
-                devices: vec![arkret_models_integration::PushDeviceRoute {
+                devices: vec![arkret_push::PushDeviceRoute {
                     device_id: device().device_id,
                 }],
                 counts: Some(PushCounts::default()),

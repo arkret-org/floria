@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use arkret_models_integration::{
+use arkret_push::{
     PushRegistrationHandoffRequestBody, PushRegistrationHandoffResponseBody,
     PushRegistrationHandoffState, PushRegistrationInstallationReceipt, PushRegistrationRecord,
 };
@@ -56,7 +56,7 @@ impl std::fmt::Debug for RegistrationHandoffStore {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EncryptedProviderRoute {
-    push_key: arkret_models_integration::PushKey,
+    push_key: arkret_push::PushKey,
     platform: Option<String>,
     app_id: Option<String>,
     visible_notification_opt_in: bool,

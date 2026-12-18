@@ -46,9 +46,9 @@ pub(crate) fn bearer_state(
 }
 
 fn parse_bearer_token(value: &str) -> Option<&str> {
-    arkret_server::authorization_credential(
+    arkret_signatures::authorization::authorization_credential(
         value.trim(),
-        arkret_server::AuthorizationScheme::Bearer,
+        arkret_signatures::authorization::AuthorizationScheme::Bearer,
     )
 }
 

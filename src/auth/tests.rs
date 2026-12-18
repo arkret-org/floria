@@ -31,8 +31,8 @@ impl Pushkin for NoopPushkin {
 
     async fn dispatch_notification(
         &self,
-        _notification: &arkret_models_integration::PushNotificationEnvelope,
-        _device: &arkret_models_integration::PushRegistrationRecord,
+        _notification: &arkret_push::PushNotificationEnvelope,
+        _device: &arkret_push::PushRegistrationRecord,
         _context: &crate::models::NotificationContext,
     ) -> Result<Vec<String>, crate::error::DispatchError> {
         Ok(vec![])

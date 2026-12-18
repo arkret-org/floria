@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use md5::{Digest, Md5};
 use reqwest::StatusCode;
@@ -615,7 +615,7 @@ struct VivoInvalidUser {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
 

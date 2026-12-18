@@ -4,7 +4,7 @@
 //! The shared SDK owns both blind-payload forbidden names and fields accepted
 //! at gateway ingress but stripped before an external provider sees them.
 
-use arkret_push_policy::blind_payload_sanitizer as sdk;
+use arkret_push::blind_payload_sanitizer as sdk;
 
 /// Returns `true` if `key` must be stripped before a provider sees it:
 /// the shared routing/audit strip set or the forbidden blind-payload set.

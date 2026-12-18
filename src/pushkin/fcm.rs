@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use prometheus::{
@@ -522,7 +522,7 @@ fn classify_fcm_v1_response(
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
 
@@ -624,7 +624,7 @@ mod tests {
             push_target_id: None,
             wakeup_kind: None,
             push_hint: None,
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device().device_id,
             }],
             counts: Some(PushCounts {

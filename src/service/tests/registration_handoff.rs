@@ -152,7 +152,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         json!("ak:did_core:web:sync.example.com")
     );
 
-    let active: arkret_models_integration::PushRegistrationHandoffRequestBody =
+    let active: arkret_push::PushRegistrationHandoffRequestBody =
         serde_json::from_value(request_body.clone()).unwrap();
     let source = arkret_wire::DidCoreId::new("ak:did_core:web:sync.example.com").unwrap();
     let gateway = arkret_wire::DidCoreId::new("ak:did_core:web:push.example.com").unwrap();
@@ -168,7 +168,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .unwrap()
             .is_some()
     );
-    let revoked = arkret_models_integration::PushRegistrationHandoffRequestBody::Revoked {
+    let revoked = arkret_push::PushRegistrationHandoffRequestBody::Revoked {
         registration_id: active.registration_id().clone(),
         push_target_id: active.push_target_id().clone(),
         device_id: active.device_id().clone(),
@@ -178,7 +178,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     assert!(revoked_json.get("actor_id").is_none());
     let mut response = signed_handoff(&revoked_json).send(&service).await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    let revoked_outcome: arkret_models_integration::PushRegistrationHandoffResponseBody =
+    let revoked_outcome: arkret_push::PushRegistrationHandoffResponseBody =
         response.take_json().await.unwrap();
     let receipt = &revoked_outcome.receipt;
     receipt
@@ -219,7 +219,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     assert_eq!(replay.status_code.unwrap(), StatusCode::OK);
     assert_eq!(
         replay
-            .take_json::<arkret_models_integration::PushRegistrationHandoffResponseBody>()
+            .take_json::<arkret_push::PushRegistrationHandoffResponseBody>()
             .await
             .unwrap(),
         revoked_outcome

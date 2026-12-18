@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use prometheus::register_int_counter_vec;
 use reqwest::StatusCode;
@@ -532,7 +532,7 @@ struct JpushErrorBody {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
 

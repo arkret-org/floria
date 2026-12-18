@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use arkret_models_integration::PushRegistrationRecord;
+use arkret_push::PushRegistrationRecord;
 use arkret_wire::{DeviceId, DidCoreId, PushTargetId};
 use serde::Deserialize;
 
@@ -232,7 +232,7 @@ mod tests {
                 .is_err()
         );
         save(&record);
-        record.push_key = arkret_models_integration::PushKey::new("rotated-token").unwrap();
+        record.push_key = arkret_push::PushKey::new("rotated-token").unwrap();
         record.visible_notification_opt_in = true;
         save(&record);
         let rotated = directory

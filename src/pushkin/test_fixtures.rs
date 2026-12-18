@@ -5,7 +5,7 @@
 //! is made once instead of once per provider, and a provider test cannot drift
 //! onto an envelope the others no longer use.
 
-use arkret_models_integration::{
+use arkret_push::{
     PushCountIndicator, PushCounts, PushNotificationEnvelope, PushRegistrationRecord,
     PushRouteToken, PushRouteTokens,
 };
@@ -63,7 +63,7 @@ pub(crate) fn notification(
         push_hint: None,
         devices: devices
             .into_iter()
-            .map(|record| arkret_models_integration::PushDeviceRoute {
+            .map(|record| arkret_push::PushDeviceRoute {
                 device_id: record.device_id,
             })
             .collect(),

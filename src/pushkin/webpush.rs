@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
 use anyhow::{Context, Result, anyhow};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
@@ -809,7 +809,7 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use arkret_models_integration::{PushCounts, PushRouteTokens};
+    use arkret_push::{PushCounts, PushRouteTokens};
     use serde_json::json;
 
     use super::*;
@@ -878,7 +878,7 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_models_integration::PushRouteToken::new("realm_route_token_000000001")
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
                         .unwrap(),
                 ),
                 ..Default::default()
@@ -892,15 +892,15 @@ mod tests {
             ),
             wakeup_kind: Some("message".to_owned()),
             push_hint: None,
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device().device_id,
             }],
             counts: Some(PushCounts {
-                badge: Some(arkret_models_integration::PushCountIndicator::Bucket(
+                badge: Some(arkret_push::PushCountIndicator::Bucket(
                     "2-5".to_owned(),
                 )),
                 unread_increment_count: Some(2),
-                missed_call: Some(arkret_models_integration::PushCountIndicator::Present(true)),
+                missed_call: Some(arkret_push::PushCountIndicator::Present(true)),
             }),
             ..Default::default()
         }

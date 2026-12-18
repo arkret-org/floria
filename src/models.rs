@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use arkret_models_integration::{
+use arkret_push::{
     PushGatewaySubmissionOutcome, PushNotificationEnvelope, PushNotifyResponseBody,
     PushRegistrationRecord,
 };
@@ -41,7 +41,7 @@ impl PushNotifyHttpResponse {
             .iter()
             .filter(|outcome| {
                 outcome.gateway_status
-                    != arkret_models_integration::PushNotifyGatewayStatus::Rejected
+                    != arkret_push::PushNotifyGatewayStatus::Rejected
             })
             .count()
     }
@@ -208,7 +208,7 @@ pub fn redact_push_token(token: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{PushCounts, PushNotificationEnvelope};
+    use arkret_push::{PushCounts, PushNotificationEnvelope};
     use serde_json::json;
 
     use super::{NotificationExt, PushNotifyHttpResponse};
@@ -236,7 +236,7 @@ mod tests {
 
         assert_eq!(
             counts.badge,
-            Some(arkret_models_integration::PushCountIndicator::Bucket(
+            Some(arkret_push::PushCountIndicator::Bucket(
                 "2-5".to_owned()
             ))
         );
@@ -252,7 +252,7 @@ mod tests {
         );
         assert_eq!(
             counts.missed_call,
-            Some(arkret_models_integration::PushCountIndicator::Present(
+            Some(arkret_push::PushCountIndicator::Present(
                 false
             ))
         );
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn notify_request_accepts_cx_push_notify_contract_metadata() {
-        let request: arkret_models_integration::PushNotifyRequestBody =
+        let request: arkret_push::PushNotifyRequestBody =
             serde_json::from_value(json!({
                 "sender_actor_id":arkret_wire::ActorId::account(arkret_wire::AccountId::new("ak:did_core:web:alice.example".parse().unwrap(),"ak:did_core:web:station.example".parse().unwrap())),
                     "event_id": "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
@@ -306,7 +306,7 @@ mod tests {
             }))
             .unwrap();
 
-        arkret_models_integration::validate_push_notify_contract_shape(&request).unwrap();
+        arkret_push::validate_push_notify_contract_shape(&request).unwrap();
         assert_eq!(
             request.notification.realm_id(),
             Some("ak:realm:AYZQCyAMEvY_8vHSQUIly6vISE8zV9kwLHkd17skJdyW")
@@ -327,7 +327,7 @@ mod tests {
             "destination_id",
         ] {
             let err =
-                serde_json::from_value::<arkret_models_integration::PushNotifyRequestBody>(json!({
+                serde_json::from_value::<arkret_push::PushNotifyRequestBody>(json!({
                     field: "x",
                     "devices": []
                 }))
@@ -348,7 +348,7 @@ mod tests {
             )
             .unwrap(),
             vec![
-                arkret_models_integration::PushGatewaySubmissionOutcome::accepted(
+                arkret_push::PushGatewaySubmissionOutcome::accepted(
                     arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000004")
                         .unwrap(),
                 ),

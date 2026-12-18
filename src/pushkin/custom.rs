@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};

@@ -3,7 +3,7 @@ use serde_json::json;
 #[test]
 fn e2ee_late_recovery_access_kind_matches_push_wire_repr() {
     let metadata =
-        serde_json::from_value::<arkret_models_integration::PushAuditEnvelopeMetadata>(json!({
+        serde_json::from_value::<arkret_push::PushAuditEnvelopeMetadata>(json!({
             "access_kind": "e2ee_late_recovery",
             "late_recovery_original_event_id":
                 "ak:event:AYf05kF8z4cSo8r6qmqXgu4KPuv2YtKBlsE00FOmblaz"
@@ -13,9 +13,9 @@ fn e2ee_late_recovery_access_kind_matches_push_wire_repr() {
     assert_eq!(metadata.access_kind, "e2ee_late_recovery");
 }
 
-fn notify_request_with_wakeup_kind(kind: &str) -> arkret_models_integration::PushNotifyRequestBody {
-    arkret_models_integration::PushNotifyRequestBody {
-        notification: arkret_models_integration::PushNotificationEnvelope {
+fn notify_request_with_wakeup_kind(kind: &str) -> arkret_push::PushNotifyRequestBody {
+    arkret_push::PushNotifyRequestBody {
+        notification: arkret_push::PushNotificationEnvelope {
             push_target_id: Some(
                 arkret_wire::PushTargetId::new(
                     "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
@@ -24,13 +24,13 @@ fn notify_request_with_wakeup_kind(kind: &str) -> arkret_models_integration::Pus
             ),
             wakeup_kind: Some(kind.to_owned()),
 
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: arkret_wire::DeviceId::new(
                     "ak:device:0196419b-0000-7000-8000-000000000001",
                 )
                 .unwrap(),
             }],
-            ..arkret_models_integration::PushNotificationEnvelope::default()
+            ..arkret_push::PushNotificationEnvelope::default()
         },
     }
 }
@@ -44,13 +44,13 @@ fn targeted_and_productivity_wakeup_kinds_match_sdk_allow_list() {
         "scheduled_send",
         "expiry_invalidation",
     ] {
-        arkret_models_integration::validate_push_notify_contract_shape(
+        arkret_push::validate_push_notify_contract_shape(
             &notify_request_with_wakeup_kind(kind),
         )
         .unwrap();
     }
 
-    let err = arkret_models_integration::validate_push_notify_contract_shape(
+    let err = arkret_push::validate_push_notify_contract_shape(
         &notify_request_with_wakeup_kind("custom_kind"),
     )
     .unwrap_err();
@@ -66,7 +66,7 @@ fn notify_ingress_rejects_removed_timing_hint() {
     let mut raw = serde_json::to_value(notify_request_with_wakeup_kind("message")).unwrap();
     raw["timing_profile_hint"] = json!("default");
     assert!(
-        serde_json::from_value::<arkret_models_integration::PushNotifyRequestBody>(raw).is_err()
+        serde_json::from_value::<arkret_push::PushNotifyRequestBody>(raw).is_err()
     );
 }
 
@@ -77,7 +77,7 @@ fn blind_profile_rejects_all_eleven_visible_metadata_fields() {
         destination_id: None,
         allow_plaintext_metadata: false,
     };
-    let visible_cases: Vec<(&str, arkret_models_integration::PushNotificationEnvelope)> = vec![
+    let visible_cases: Vec<(&str, arkret_push::PushNotificationEnvelope)> = vec![
         ("event_id", {
             let mut n = notify_request_with_wakeup_kind("message").notification;
             n.event_id = Some(

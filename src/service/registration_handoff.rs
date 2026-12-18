@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use arkret_models_integration::PushRegistrationHandoffRequestBody;
+use arkret_push::PushRegistrationHandoffRequestBody;
 use salvo::http::{ParseError, StatusCode};
 use salvo::prelude::*;
 use uuid::Uuid;

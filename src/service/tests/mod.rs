@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use salvo::test::ResponseExt;
 use serde_json::{Value, json};
@@ -316,7 +316,7 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
     rejected_devices: Vec<RejectedDevice>,
 ) {
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     assert_eq!(
@@ -329,7 +329,7 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
             .iter()
             .filter(|outcome| {
                 outcome.gateway_status
-                    == arkret_models_integration::PushNotifyGatewayStatus::Rejected
+                    == arkret_push::PushNotifyGatewayStatus::Rejected
             })
             .count(),
         rejected_devices.len()

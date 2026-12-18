@@ -1,10 +1,10 @@
-use arkret_models_integration::{IntegrationManifest, IntegrationSurfaceDescriptor};
+use arkret_models_discovery::{IntegrationManifest, IntegrationSurfaceDescriptor};
 use arkret_wire::{ProfileId, ServiceContractId, ServiceOperationId};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 
 /// `GET /_floria/integration/describe` emits the shared SDK integration
-/// manifest (`arkret_models_integration::IntegrationManifest`).
+/// manifest (`arkret_models_discovery::IntegrationManifest`).
 ///
 /// The shape MUST come from the SDK: chime deserializes this exact route with
 /// the SDK type (`floria_integration_describe`), so a product-local mirror

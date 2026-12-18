@@ -14,7 +14,7 @@
 //!
 //! Each block is capped at 64 cases to keep CI fast.
 
-use arkret_push_policy::blind_payload_sanitizer::{
+use arkret_push::blind_payload_sanitizer::{
     FORBIDDEN_BLIND_PAYLOAD_KEYS, PROVIDER_EGRESS_STRIP_KEYS, is_forbidden_provider_egress_key,
 };
 use floria::pushkin::sanitized_provider_payload;

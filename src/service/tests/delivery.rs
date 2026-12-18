@@ -160,7 +160,7 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     assert_eq!(body.outcomes.len(), 1);
@@ -170,11 +170,11 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
     );
     assert_eq!(
         body.outcomes[0].gateway_status,
-        arkret_models_integration::PushNotifyGatewayStatus::Rejected
+        arkret_push::PushNotifyGatewayStatus::Rejected
     );
     assert_eq!(
         body.outcomes[0].reason_code,
-        Some(arkret_models_integration::PushNotifyReasonCode::PushTargetUnknown)
+        Some(arkret_push::PushNotifyReasonCode::PushTargetUnknown)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
@@ -270,12 +270,12 @@ async fn registered_blank_provider_app_is_rejected_without_dispatch() {
         .await;
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     assert_eq!(
         body.outcomes[0].reason_code,
-        Some(arkret_models_integration::PushNotifyReasonCode::PushTokenInvalid)
+        Some(arkret_push::PushNotifyReasonCode::PushTokenInvalid)
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -741,7 +741,7 @@ fn epoch_now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{
+    use arkret_push::{
         PushCounts, PushNotificationEnvelope, PushRegistrationRecord, PushRouteTokens,
     };
     use serde_json::json;
@@ -792,7 +792,7 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_models_integration::PushRouteToken::new("realm_route_token_000000001")
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
                         .unwrap(),
                 ),
                 ..Default::default()
@@ -806,15 +806,15 @@ mod tests {
             ),
             wakeup_kind: Some("message".to_owned()),
             push_hint: None,
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device().device_id,
             }],
             counts: Some(PushCounts {
-                badge: Some(arkret_models_integration::PushCountIndicator::Bucket(
+                badge: Some(arkret_push::PushCountIndicator::Bucket(
                     "2-5".to_owned(),
                 )),
                 unread_increment_count: Some(2),
-                missed_call: Some(arkret_models_integration::PushCountIndicator::Present(true)),
+                missed_call: Some(arkret_push::PushCountIndicator::Present(true)),
             }),
             ..Default::default()
         };
@@ -876,7 +876,7 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_models_integration::PushRouteToken::new("realm_route_token_000000001")
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
                         .unwrap(),
                 ),
                 ..Default::default()
@@ -890,7 +890,7 @@ mod tests {
             ),
             wakeup_kind: None,
             push_hint: None,
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device.device_id.clone(),
             }],
             counts: Some(PushCounts {
@@ -954,7 +954,7 @@ mod tests {
             wakeup_kind: Some("call_invite".to_owned()),
             push_hint: Some("l10n_key".to_owned()),
             push_hint_l10n_key: Some("call.ringing".to_owned()),
-            devices: vec![arkret_models_integration::PushDeviceRoute {
+            devices: vec![arkret_push::PushDeviceRoute {
                 device_id: device.device_id,
             }],
             counts: None,

@@ -43,7 +43,7 @@ async fn load(
     let mut response = PushNotifyHttpResponse::new(
         &job.request_id,
         job.notification.push_target_id.clone().unwrap(),
-        vec![arkret_models_integration::PushGatewaySubmissionOutcome::accepted(device.clone())],
+        vec![arkret_push::PushGatewaySubmissionOutcome::accepted(device.clone())],
     );
     for start in (0..size).step_by(1000) {
         let mut payloads = Vec::new();

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arkret_models_integration::{
+use arkret_push::{
     PushGatewaySubmissionOutcome, PushNotificationEnvelope, PushNotifyReasonCode,
     validate_push_notify_contract_shape,
 };
@@ -160,7 +160,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     };
 
     let request =
-        match serde_json::from_slice::<arkret_models_integration::PushNotifyRequestBody>(&body) {
+        match serde_json::from_slice::<arkret_push::PushNotifyRequestBody>(&body) {
             Ok(request) => request,
             Err(error) => {
                 tracing::warn!(error = %error, "expected Arkret push notify request body");

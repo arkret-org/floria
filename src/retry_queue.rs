@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use arkret_models_integration::PushNotificationEnvelope;
+use arkret_push::PushNotificationEnvelope;
 
 use crate::models::{NotificationContext, NotificationExt, PushNotifyHttpResponse};
 mod store;
@@ -107,7 +107,7 @@ pub struct RetryEnvelope {
     pub request_id: String,
     pub pushkin: String,
     pub source_id: arkret_wire::DidCoreId,
-    pub notification: arkret_models_integration::PushNotificationEnvelope,
+    pub notification: arkret_push::PushNotificationEnvelope,
     pub retry_at_unix_ms: u64,
     pub attempts: u32,
     pub last_error: String,
@@ -121,7 +121,7 @@ impl RetryEnvelope {
         request_id: impl Into<String>,
         pushkin: impl Into<String>,
         source_id: arkret_wire::DidCoreId,
-        notification: arkret_models_integration::PushNotificationEnvelope,
+        notification: arkret_push::PushNotificationEnvelope,
         retry_after: Duration,
         last_error: impl Into<String>,
     ) -> Self {
@@ -173,7 +173,7 @@ impl Default for RetryQueueConfig {
 
 impl RetryQueueConfig {
     fn reject_overflow(&self, response: &mut PushNotifyHttpResponse) {
-        use arkret_models_integration::{
+        use arkret_push::{
             PushGatewaySubmissionOutcome, PushNotifyGatewayStatus, PushNotifyReasonCode,
         };
         let delay = self
@@ -647,7 +647,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use arkret_models_integration::{
+    use arkret_push::{
         PushNotificationEnvelope, PushRegistrationHandoffRequestBody, PushRegistrationRecord,
     };
 
@@ -711,7 +711,7 @@ mod tests {
         }
     }
 
-    fn test_notification() -> arkret_models_integration::PushNotificationEnvelope {
+    fn test_notification() -> arkret_push::PushNotificationEnvelope {
         serde_json::from_value(serde_json::json!({"push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8", "wakeup_kind":"message", "devices":[{"device_id":"ak:device:0196419b-0000-7000-8000-000000000001"}]})).unwrap()
     }
 
@@ -748,7 +748,7 @@ mod tests {
     fn active_handoff_request(
         registration_id: impl serde::Serialize,
         push_key: &str,
-        supersedes_registration_id: Option<&arkret_models_integration::PushRegistrationId>,
+        supersedes_registration_id: Option<&arkret_push::PushRegistrationId>,
     ) -> PushRegistrationHandoffRequestBody {
         serde_json::from_value(serde_json::json!({
             "registration_id": registration_id,
@@ -1181,7 +1181,7 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_concurrent_admission_and_stable_overload_receipts() {
-        use arkret_models_integration::{
+        use arkret_push::{
             PushGatewaySubmissionOutcome as Outcome, PushNotifyReasonCode as Reason,
         };
         let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL").unwrap();
@@ -1327,7 +1327,7 @@ mod tests {
             job.notification.push_target_id.clone().unwrap(),
             [&job, &second]
                 .map(|j| {
-                    arkret_models_integration::PushGatewaySubmissionOutcome::accepted(
+                    arkret_push::PushGatewaySubmissionOutcome::accepted(
                         j.notification.devices[0].device_id.clone(),
                     )
                 })

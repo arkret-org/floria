@@ -1,4 +1,4 @@
-use arkret_models_integration::PushNotificationEnvelope;
+use arkret_push::PushNotificationEnvelope;
 
 use crate::auth::AuthenticatedNotifyCaller;
 
@@ -166,7 +166,7 @@ fn validate_plaintext_identity_string(path: &str, value: &str) -> Result<(), Str
 }
 
 fn validate_push_hint_and_l10n_key(notification: &PushNotificationEnvelope) -> Result<(), String> {
-    use arkret_models_integration::push_vocab::{is_valid_push_hint, is_valid_push_hint_l10n_key};
+    use arkret_push::push_vocab::{is_valid_push_hint, is_valid_push_hint_l10n_key};
 
     match notification.push_hint.as_deref() {
         Some(push_hint) => {

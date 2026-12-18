@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use floria::AppState;
 use floria::auth::{DESTINATION_SERVICE_ID_HEADER, SOURCE_SERVICE_ID_HEADER};
@@ -706,7 +706,7 @@ fn test_registration_directory_for_device(
     let database_url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL")
         .expect("set an isolated Coland-initialized registration test database");
     let source: arkret_wire::DidCoreId = "ak:did_core:web:sync.example.com".parse().unwrap();
-    let record: arkret_models_integration::PushRegistrationRecord = serde_json::from_value(json!({
+    let record: arkret_push::PushRegistrationRecord = serde_json::from_value(json!({
         "registration_id": if opt_in {"push_registration:provider-tests"} else {"push_registration:provider-no-visible-consent"}, "account_id":{"principal_id":"ak:did_core:web:provider-fixture.example", "station_id":source},
         "device_id": if opt_in {"ak:device:0196419b-0000-7000-8000-000000000a11"} else {"ak:device:0196419b-0000-7000-8000-000000000a12"}, "push_gateway":"http://127.0.0.1:5000/",
         "push_key":"device-token", "platform":null, "app_id":"com.example.app", "visible_notification_opt_in":opt_in,

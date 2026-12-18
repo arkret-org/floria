@@ -75,7 +75,7 @@ impl AppState {
         source: &arkret_wire::DidCoreId,
         target: &arkret_wire::PushTargetId,
         device: &arkret_wire::DeviceId,
-    ) -> anyhow::Result<Option<arkret_models_integration::PushRegistrationRecord>> {
+    ) -> anyhow::Result<Option<arkret_push::PushRegistrationRecord>> {
         resolve_registration(
             self.registrations.as_ref(),
             self.registration_handoff.as_deref(),
@@ -122,7 +122,7 @@ pub async fn resolve_registration(
     source: &arkret_wire::DidCoreId,
     target: &arkret_wire::PushTargetId,
     device: &arkret_wire::DeviceId,
-) -> anyhow::Result<Option<arkret_models_integration::PushRegistrationRecord>> {
+) -> anyhow::Result<Option<arkret_push::PushRegistrationRecord>> {
     let handed_off = match registration_handoff {
         Some(store) => {
             store

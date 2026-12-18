@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use arkret_push_policy::blind_payload_sanitizer::PROVIDER_EGRESS_STRIP_KEYS;
+use arkret_push::blind_payload_sanitizer::PROVIDER_EGRESS_STRIP_KEYS;
 use salvo::test::{RequestBuilder, ResponseExt, TestClient};
 use serde_json::{Value, json};
 

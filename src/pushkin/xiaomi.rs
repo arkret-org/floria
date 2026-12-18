@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -370,7 +370,7 @@ impl XiaomiSendResponse {
 
 #[cfg(test)]
 mod tests {
-    use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
 

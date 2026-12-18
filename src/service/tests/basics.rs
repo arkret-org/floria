@@ -377,13 +377,13 @@ async fn notify_response_uses_standard_outcome_without_plaintext_tokens() {
 
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     assert_eq!(body.outcomes.len(), 1);
     assert_eq!(
         body.outcomes[0].gateway_status,
-        arkret_models_integration::PushNotifyGatewayStatus::Accepted
+        arkret_push::PushNotifyGatewayStatus::Accepted
     );
     let encoded = serde_json::to_string(&body).unwrap();
     assert!(!encoded.contains("plaintext-token-should-not-leak"));
@@ -425,7 +425,7 @@ async fn notify_response_conserves_every_requested_device_id() {
 
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     let outcome_device_ids = body

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use arkret_models_integration::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 
@@ -210,7 +210,7 @@ pub(super) fn finish_standard_notify_json(
 
 fn standard_notify_outcome(
     response: &PushNotifyHttpResponse,
-) -> arkret_models_integration::PushNotifyResponseBody {
+) -> arkret_push::PushNotifyResponseBody {
     response.body.clone()
 }
 

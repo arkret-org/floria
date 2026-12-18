@@ -21,7 +21,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use arkret_models_integration::PushRegistrationRecord;
+use arkret_push::PushRegistrationRecord;
 use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, Opts};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use tokio::sync::Semaphore;

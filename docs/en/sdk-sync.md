@@ -14,7 +14,7 @@ Realm and Space identifiers stay off the provider wire.
 
 ### Governance / correlation identifiers
 
-`arkret_push_policy::blind_payload_sanitizer` is authoritative. It exports
+`arkret_push::blind_payload_sanitizer` is authoritative. It exports
 the ingress-forbidden names and the additional provider-egress strip set;
 floria deliberately carries no local mirror. The table below records the
 rationale for governance and correlation names in the shared strip set.

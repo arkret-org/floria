@@ -9,18 +9,18 @@ async fn assert_rate_limited(response: &mut salvo::Response, expected_devices: u
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     assert!(response.headers().get("retry-after").is_none());
     let body = response
-        .take_json::<arkret_models_integration::PushNotifyResponseBody>()
+        .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
     assert_eq!(body.outcomes.len(), expected_devices);
     for outcome in body.outcomes {
         assert_eq!(
             outcome.gateway_status,
-            arkret_models_integration::PushNotifyGatewayStatus::Rejected
+            arkret_push::PushNotifyGatewayStatus::Rejected
         );
         assert_eq!(
             outcome.reason_code,
-            Some(arkret_models_integration::PushNotifyReasonCode::RateLimited)
+            Some(arkret_push::PushNotifyReasonCode::RateLimited)
         );
         assert!(outcome.retry_after_ms.is_some_and(|value| value >= 1_000));
     }
