@@ -328,7 +328,8 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
         body.outcomes
             .iter()
             .filter(|outcome| {
-                outcome.gateway_status == arkret_push::PushNotifyGatewayStatus::Rejected
+                outcome.gateway_status
+                    == arkret_push::PushNotifyGatewayStatus::Rejected
             })
             .count(),
         rejected_devices.len()

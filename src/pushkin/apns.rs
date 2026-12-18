@@ -792,7 +792,8 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_push::PushRouteToken::new("realm_route_token_000000001").unwrap(),
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
+                        .unwrap(),
                 ),
                 ..Default::default()
             }),
@@ -809,7 +810,9 @@ mod tests {
                 device_id: device().device_id,
             }],
             counts: Some(PushCounts {
-                badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),
+                badge: Some(arkret_push::PushCountIndicator::Bucket(
+                    "2-5".to_owned(),
+                )),
                 unread_increment_count: Some(2),
                 missed_call: Some(arkret_push::PushCountIndicator::Present(true)),
             }),
@@ -873,7 +876,8 @@ mod tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_push::PushRouteToken::new("realm_route_token_000000001").unwrap(),
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
+                        .unwrap(),
                 ),
                 ..Default::default()
             }),

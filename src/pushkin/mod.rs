@@ -246,7 +246,8 @@ pub fn sanitized_provider_payload(
         },
         "provider_payload_under_review": serde_json::Value::Object(payload.clone()),
     });
-    if let Err(err) = arkret_push::blind_payload_sanitizer::sanitize_blind_payload_strict(&envelope)
+    if let Err(err) =
+        arkret_push::blind_payload_sanitizer::sanitize_blind_payload_strict(&envelope)
     {
         return Err(ProviderPayloadRejection {
             field_path: err.field_path,
@@ -321,7 +322,8 @@ fn strip_value_recursive(value: &mut serde_json::Value) {
 pub fn build_blind_routing_data(
     notification: &PushNotificationEnvelope,
 ) -> Map<String, serde_json::Value> {
-    use arkret_push::{blind_payload_sanitizer as sdk, push_vocab as vocab};
+    use arkret_push::push_vocab as vocab;
+    use arkret_push::blind_payload_sanitizer as sdk;
 
     let mut data = Map::new();
     if let Some(push_target_id) = notification.push_target_id.as_ref() {
@@ -470,7 +472,8 @@ mod sanitize_tests {
             ),
             route_tokens: Some(PushRouteTokens {
                 realm_route_token: Some(
-                    arkret_push::PushRouteToken::new("realm_route_token_000000001").unwrap(),
+                    arkret_push::PushRouteToken::new("realm_route_token_000000001")
+                        .unwrap(),
                 ),
                 ..Default::default()
             }),
@@ -485,7 +488,9 @@ mod sanitize_tests {
             push_hint: Some("new_message".to_owned()),
             devices: vec![],
             counts: Some(PushCounts {
-                badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),
+                badge: Some(arkret_push::PushCountIndicator::Bucket(
+                    "2-5".to_owned(),
+                )),
                 unread_increment_count: Some(2),
                 missed_call: Some(arkret_push::PushCountIndicator::Present(true)),
             }),
