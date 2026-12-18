@@ -3,12 +3,12 @@ use serde_json::json;
 pub(crate) fn test_gateway_service_resolution()
 -> arkret_models_identity::AuthenticatedServiceResolution {
     use arkret_models_identity::{
-        DidBindingEvidenceKind, DidBindingEvidenceReceipt, DidDocument,
+        DidBindingEvidenceKind, DidBindingEvidenceReceipt, W3cDidDocument,
         ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
     };
 
     let did = arkret_wire::Did::new("did:web:push.example.com").unwrap();
-    let document: DidDocument = serde_json::from_value(json!({
+    let document: W3cDidDocument = serde_json::from_value(json!({
         "@context": ["https://www.w3.org/ns/did/v1"],
         "id": did,
         "verificationMethod": [{
@@ -49,6 +49,6 @@ pub(crate) fn test_gateway_service_resolution()
                 method_proofs: Vec::new(),
             },
         },
-        normalized_did_document: document,
+        normalized_did_document: document.try_into().unwrap(),
     }
 }

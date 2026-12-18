@@ -15,7 +15,7 @@ pub(super) async fn integration_describe(_depot: &mut Depot, res: &mut Response)
     res.status_code(StatusCode::OK);
     res.render(Json(IntegrationManifest {
         // Canonical manifest contract id per the SDK
-        // (`models-integration/src/integration.rs`).
+        // (`models-applet/src/integration.rs`).
         contract: ServiceContractId::INTEGRATION_MANIFEST_V1.to_owned(),
         version: "2026-05-07".to_owned(),
         service: "floria".to_owned(),
