@@ -29,44 +29,18 @@ The inbound push notify model uses `realm_id` for the security boundary and
 hard-rejects `space_id`. Provider-facing blind wakeups strip Realm, Space,
 Strand, Event, Message and actor identifiers before dispatch.
 
-## Round R4 (protocol review closures)
+## Delivery and retry boundaries
 
-Spec round 4 (`arkret` range `2a4d39b..a77b995`, 8 commits) adds
-three push-pipeline behaviours. See [`CHANGELOG.md`](CHANGELOG.md)
-`[Unreleased]` for the canonical wire-breaking list.
+Stations decide whether an event should trigger a wakeup. They handle historical
+replays, registration revocation and private audit data before sending a
+notification. Floria rejects private routing fields and never decrypts a message
+to decide who was mentioned. The client evaluates mentions after decryption.
 
-- **`mention_redirect_target_route_tokens` plaintext routing**
-  message / system-message payloads now carry an explicit
-  redirect-target actor list. If the recipient device's actor is not in
-  the list, floria runs fail-closed: a blind wakeup goes out, the
-  content is not decrypted.
-- **`historical_only` is push-quiet** when an upstream service
-  attaches `reason_code=historical_only` to a federation idempotency
-  replay, floria does not run a fresh push fanout. The event is
-  diagnostic only.
-- **`e2ee_late_recovery` audit path**
-  `ak.audit.policy_access{access_kind=e2ee_late_recovery}` routes
-  through the audit pipeline and never produces a push wakeup.
-
-## Round R2/R3 notes
-
-Spec rounds 2+3 (2026-05-20) extended the blind-wakeup sanitizer's
-forbidden-field list (`attestation_evidence`,
-`audit_purpose`, `attestation_chain`, `audit_policy_version_digest`,
-`trust_domain`) and extended the gateway integration. The former identity-bearing
-account-deactivation broadcast has been retired. Stations revoke registrations
-through the formal signed `/_arkret/edge/push/registrations/apply` surface using
-opaque registration and pairwise target ids; only a verified durable Gateway
-receipt completes that leg. Contact/DM, Agent participation,
-Sidecar, and operation-control admission stay upstream of the push gateway. See
-[`CHANGELOG.md`](CHANGELOG.md) `[Unreleased]` and
-[`push-notifications.md`](../arkret/spec/v1/zh/discovery/push-notifications.md)
-for the normative source. Signal kinds (`ak.presence`, `ak.typing`,
-`ak.receipt.read`, `ak.call.signal`) are confirmed to bypass floria
-entirely; they ride the encrypted `SignalEnvelope` rail in the Sync
-Service (`spec/v1/zh/sync/signal.md`). The former plaintext realtime rail
-and transaction-body field are gone, superseded by `SignalEnvelope` /
-`signals`.
+A gateway receipt confirms durable admission. Delivery to the provider runs
+separately. A provider timeout consumes an attempt even when its result is
+unknown. After a device rejection, retries of a pending invalidation only update
+the registration store. The queue requires an explicit encryption key or key
+material derived from the registration handoff key. Startup fails without either.
 
 ## Stack
 

@@ -184,8 +184,8 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
     let state = Arc::new(state);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let worker_config = floria::retry_queue::RetryWorkerConfig {
-        poll_interval: std::time::Duration::from_millis(queue_config.poll_interval_ms.max(50)),
-        batch_item_count: queue_config.batch_item_count.max(1) as usize,
+        poll_interval: std::time::Duration::from_millis(queue_config.poll_interval_ms),
+        batch_item_count: queue_config.batch_item_count as usize,
     };
     let retry_worker_handle = Some((
         shutdown_tx,

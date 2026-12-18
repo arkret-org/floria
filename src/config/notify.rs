@@ -128,8 +128,8 @@ pub struct NotifyRetryQueueConfig {
     /// Encryption key for durable notification jobs.
     pub encryption_key: String,
     /// Path to a file containing the AEAD key material. Mutually
-    /// exclusive with `encryption_key`; both unset means no
-    /// encryption.
+    /// exclusive with `encryption_key`. If both are unset, startup
+    /// requires the registration handoff key to derive a queue key.
     pub encryption_key_file: Option<String>,
     /// Grace period (seconds) the main task waits for the retry worker
     /// to finish in-flight dispatches at shutdown. Default 30s.
@@ -160,11 +160,11 @@ impl Default for NotifyRetryQueueConfig {
 
 impl NotifyRetryQueueConfig {
     pub fn grace_period(&self) -> Duration {
-        Duration::from_secs(self.grace_period_secs.max(1))
+        Duration::from_secs(self.grace_period_secs)
     }
 
     /// Load the AEAD key material from inline config or external file.
-    /// Returns `None` when no encryption is configured.
+    /// Returns `None` to request the registration handoff key fallback.
     pub fn encryption_key_material(&self) -> Result<Option<Vec<u8>>> {
         let inline = self.encryption_key.trim();
         if !inline.is_empty() {
@@ -192,6 +192,15 @@ impl NotifyRetryQueueConfig {
             bail!(
                 "notify_retry_queue requires positive max_pending_jobs and max_pending_bytes within PostgreSQL limits"
             )
+        }
+        if self.poll_interval_ms < 100 {
+            bail!("http.notify_retry_queue.poll_interval_ms must be >= 100");
+        }
+        if self.batch_item_count == 0 {
+            bail!("http.notify_retry_queue.batch_item_count must be >= 1");
+        }
+        if self.grace_period_secs == 0 {
+            bail!("http.notify_retry_queue.grace_period_secs must be >= 1");
         }
         if self.dead_letter_capacity == 0 {
             bail!("dead_letter_capacity must be positive")
@@ -223,4 +232,28 @@ impl NotifyRetryQueueConfig {
             self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn worker_limits_match_config_schema() {
+    for ms in [0, 1, 49, 50, 75, 99, 100, 101] {
+        let config = NotifyRetryQueueConfig {
+            poll_interval_ms: ms,
+            ..Default::default()
+        };
+        assert_eq!(config.validate().is_ok(), ms >= 100);
+    }
+    for (batch_item_count, grace_period_secs) in [(0, 1), (1, 0), (1, 1)] {
+        let config = NotifyRetryQueueConfig {
+            batch_item_count,
+            grace_period_secs,
+            ..Default::default()
+        };
+        assert_eq!(
+            config.validate().is_ok(),
+            batch_item_count > 0 && grace_period_secs > 0
+        );
+    }
+    NotifyRetryQueueConfig::default().validate().unwrap();
 }

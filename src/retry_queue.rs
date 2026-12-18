@@ -97,6 +97,10 @@ impl RetryQueueCipher {
     }
 }
 
+fn is_false(flag: &bool) -> bool {
+    !*flag
+}
+
 /// One pending retry attempt.
 ///
 /// `retry_at_unix_ms` is the absolute timestamp at which the worker
@@ -111,6 +115,9 @@ pub struct RetryEnvelope {
     pub retry_at_unix_ms: u64,
     pub attempts: u32,
     pub last_error: String,
+    // A rejected registration only needs its local tombstone persisted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pending_invalidation: bool,
     pub bucket_seconds: u64,
     pub registration_id: String,
     pub allow_plaintext_metadata: bool,
@@ -134,6 +141,7 @@ impl RetryEnvelope {
                 .saturating_add(u64::try_from(retry_after.as_millis()).unwrap_or(u64::MAX)),
             attempts: 1,
             last_error: last_error.into(),
+            pending_invalidation: false,
             bucket_seconds: 0,
             registration_id: String::new(),
             allow_plaintext_metadata: false,
@@ -192,6 +200,7 @@ impl RetryQueueConfig {
     }
 }
 
+#[derive(Clone)]
 struct Claim {
     id: i64,
     lease: i64,
@@ -365,6 +374,26 @@ impl RetryQueue {
         }
         self.run(Store::claim).await
     }
+    // Do not dispatch if the database cannot confirm ownership. An
+    // interrupted provider call must still consume its attempt after restart.
+    async fn checkpoint(self: &Arc<Self>, claim: &Claim) -> Result<()> {
+        #[cfg(test)]
+        if let Backend::Memory(_) = &self.backend {
+            return Ok(());
+        }
+        let snapshot = claim.clone();
+        anyhow::ensure!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                self.run(move |pg| pg.save_claim(&snapshot, None)),
+            )
+            .await
+            .context("notify checkpoint timed out")??,
+            "expired notify claim"
+        );
+        Ok(())
+    }
+
     async fn settle(self: &Arc<Self>, mut claim: Claim, action: Action) -> Result<bool> {
         if let Action::Wait(d) = action {
             claim.job.retry_at_unix_ms = now_unix_ms().saturating_add(d.as_millis() as u64)
@@ -378,7 +407,8 @@ impl RetryQueue {
             }
             return Ok(true);
         }
-        self.run(move |pg| pg.settle(&claim, action)).await
+        self.run(move |pg| pg.save_claim(&claim, Some(action)))
+            .await
     }
     pub fn next_retry_at(&self, attempts: u32) -> Duration {
         let policy = RetryPolicy::exponential(self.config.default_backoff, self.config.max_backoff);
@@ -426,23 +456,39 @@ pub async fn run_worker(
     queue: Arc<RetryQueue>,
     state: Arc<crate::AppState>,
     config: RetryWorkerConfig,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    if queue.backend_name() == "postgres" {
+        tokio::select! {
+            _ = maintain_queue(queue.clone()) => unreachable!(),
+            _ = process_jobs(queue, state, config, shutdown) => {}
+        }
+    } else {
+        process_jobs(queue, state, config, shutdown).await;
+    }
+}
+
+async fn maintain_queue(queue: Arc<RetryQueue>) {
+    let capacity = queue.config.dead_letter_capacity as i64;
+    loop {
+        match queue.run(move |pg| pg.maintain(capacity)).await {
+            Ok((depth, bytes)) => crate::metrics::set_retry_queue_usage(depth, bytes),
+            Err(error) => tracing::warn!(%error, "notify maintenance failed"),
+        }
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+async fn process_jobs(
+    queue: Arc<RetryQueue>,
+    state: Arc<crate::AppState>,
+    config: RetryWorkerConfig,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
-    let mut last_sample = None;
     let mut registration = RegistrationBackoff::default();
     'worker: loop {
         if *shutdown.borrow() || shutdown.has_changed().is_err() {
             break;
-        }
-        if queue.backend_name() == "postgres"
-            && last_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30))
-        {
-            last_sample = Some(Instant::now());
-            let capacity = queue.config.dead_letter_capacity as i64;
-            match queue.run(move |pg| pg.maintain(capacity)).await {
-                Ok((depth, bytes)) => crate::metrics::set_retry_queue_usage(depth, bytes),
-                Err(error) => tracing::warn!(%error,"notify maintenance failed"),
-            }
         }
         let mut processed = 0;
         for _ in 0..config.batch_item_count.max(1) {
@@ -458,21 +504,31 @@ pub async fn run_worker(
                 }
             };
             // Claim one at a time so a slow provider cannot exhaust another device's lease.
-            let action = match tokio::time::timeout(
-                Duration::from_secs(90),
-                deliver(&queue, &state, &mut claim.job, &mut registration),
+            let mut observation = DeliveryObservation::default();
+            let action = match deliver(
+                &queue,
+                &state,
+                &mut claim,
+                &mut registration,
+                &mut observation,
             )
             .await
             {
-                Ok(a) => a,
-                Err(_) => {
-                    claim.job.last_error = "provider result unknown".into();
-                    Action::Wait(queue.config.default_backoff)
+                Ok(action) => action,
+                Err(error) => {
+                    tracing::warn!(%error, id = claim.id, "could not checkpoint delivery");
+                    break;
                 }
             };
             let id = claim.id;
+            let provider = claim.job.pushkin.clone();
+            let delivered =
+                matches!(action, Action::Delivered).then(|| claim.job.notification.clone());
             match queue.settle(claim, action).await {
-                Ok(true) => processed += 1,
+                Ok(true) => {
+                    processed += 1;
+                    record_settlement(action, &provider, &observation, delivered.as_ref());
+                }
                 Ok(false) => tracing::warn!(id, "expired notify claim"),
                 Err(error) => {
                     tracing::error!(%error,id,"notify confirmation failed");
@@ -510,28 +566,42 @@ impl RegistrationBackoff {
     }
 }
 
+#[derive(Default)]
+struct DeliveryObservation {
+    app: Option<String>,
+    unknown: bool,
+    rejected: bool,
+}
+
 async fn deliver(
-    queue: &RetryQueue,
+    queue: &Arc<RetryQueue>,
     state: &crate::AppState,
-    job: &mut RetryEnvelope,
+    claim: &mut Claim,
     registration: &mut RegistrationBackoff,
-) -> Action {
+    observation: &mut DeliveryObservation,
+) -> Result<Action> {
     use crate::error::DispatchError;
     use crate::metrics;
+    let job = &mut claim.job;
+    if !job.pending_invalidation && job.attempts >= queue.config.max_attempt_count {
+        observation.unknown = true;
+        return Ok(Action::Dead);
+    }
     let notification = &job.notification;
     let (Some(target), [requested]) = (
         notification.push_target_id.as_ref(),
         notification.devices.as_slice(),
     ) else {
-        return Action::Dead;
+        return Ok(Action::Dead);
     };
     let key = circuit_breaker_key(&job.pushkin, notification);
-    if state
-        .circuit_breaker
-        .as_ref()
-        .is_some_and(|b| b.is_open(&key))
+    if !job.pending_invalidation
+        && state
+            .circuit_breaker
+            .as_ref()
+            .is_some_and(|b| b.is_open(&key))
     {
-        return Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER);
+        return Ok(Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER));
     }
 
     let lookup = state.resolve_registration(&job.source_id, target, &requested.device_id);
@@ -545,30 +615,46 @@ async fn deliver(
         Ok(Ok(_)) => {
             registration.failures = 0;
             job.last_error = "registration no longer current".into();
-            metrics::notify_dead_letter(&job.pushkin, "registration_unknown");
-            return Action::Dead;
+            return Ok(Action::Dead);
         }
         Ok(Err(_)) | Err(_) => {
             job.last_error = "registration lookup unavailable".into();
-            return registration.failed(queue);
+            return Ok(registration.failed(queue));
         }
     };
+    if job.pending_invalidation {
+        observation.rejected = true;
+        return Ok(persist_rejection(queue, state, job, &device, registration).await);
+    }
     let app_id = device.app_id.as_deref().unwrap_or_default();
     let candidates = state.registry.find_pushkins(app_id);
     let [pushkin] = candidates.as_slice() else {
-        return Action::Dead;
+        return Ok(Action::Dead);
     };
     if pushkin.name() != job.pushkin {
-        return Action::Dead;
+        return Ok(Action::Dead);
     }
+    job.attempts += 1;
+    job.last_error = "provider result unknown".into();
+    queue.checkpoint(claim).await?;
+    let job = &mut claim.job;
+    let notification = &job.notification;
     let context = NotificationContext {
         request_id: job.request_id.clone(),
         start_time: Instant::now(),
         allow_plaintext_metadata: job.allow_plaintext_metadata,
     };
-    let result = pushkin
-        .dispatch_notification(notification, &device, &context)
-        .await;
+    observation.app = Some(app_id.to_owned());
+    // Bound each stage separately within the two-minute claim. An
+    // ambiguous dispatch consumes the same attempt budget as an error.
+    let result = tokio::time::timeout(
+        Duration::from_secs(55),
+        pushkin.dispatch_notification(notification, &device, &context),
+    )
+    .await;
+    observation.unknown = result.is_err();
+    let result =
+        result.unwrap_or_else(|_| Err(DispatchError::temporary("provider result unknown", None)));
     if let Some(b) = &state.circuit_breaker {
         let open = if result.is_ok() {
             b.record_success(&key);
@@ -585,28 +671,32 @@ async fn deliver(
             if rejected
                 .iter()
                 .any(|token| token == device.push_key.as_str())
-                && let Some(store) = &state.registration_handoff
-                && store
-                    .terminalize_provider_invalidation(&job.source_id, &device)
-                    .await
-                    .is_err()
+                && state.registration_handoff.is_some()
             {
-                job.last_error = "registration invalidation persistence failed".into();
-                return registration.failed(queue);
+                job.pending_invalidation = true;
+                job.last_error = "provider rejected device".into();
+                queue.checkpoint(claim).await?;
+                let job = &mut claim.job;
+                metrics::observe_pushkin_dispatch(
+                    pushkin.name(),
+                    "rejected",
+                    context.start_time.elapsed(),
+                );
+                return Ok(persist_rejection(queue, state, job, &device, registration).await);
             }
             job.last_error = "provider rejected device".into();
             Action::Dead
         }
         Err(error) => {
-            job.last_error = error.safe_summary().to_owned();
-            job.attempts = job.attempts.saturating_add(1);
+            job.last_error = if observation.unknown {
+                "provider result unknown"
+            } else {
+                error.safe_summary()
+            }
+            .into();
             match error {
-                DispatchError::Temporary { retry_after, .. }
-                    if job.attempts < queue.config.max_attempt_count =>
-                {
-                    Action::Wait(
-                        retry_after.unwrap_or_else(|| queue.next_retry_at(job.attempts - 1)),
-                    )
+                DispatchError::Temporary { retry_after, .. } => {
+                    retry_failure(queue, job.attempts, retry_after)
                 }
                 _ => Action::Dead,
             }
@@ -618,25 +708,85 @@ async fn deliver(
         Action::Wait(_) => "retry",
         Action::Dead => "dead_letter",
     };
-    if matches!(action, Action::Wait(_)) {
-        metrics::notify_retry_enqueued(&job.pushkin);
-    }
-    if matches!(action, Action::Dead) {
-        metrics::notify_dead_letter(&job.pushkin, "provider_failure");
-    }
-    crate::service::record_delivery(
-        notification,
-        pushkin.name(),
-        match action {
-            Action::Delivered => "accepted",
-            Action::Dead => "rejected",
-            Action::Wait(_) => "retryable",
-        },
-    );
-    metrics::notify_retry_replayed(&job.pushkin, outcome);
     metrics::observe_pushkin_dispatch(pushkin.name(), outcome, context.start_time.elapsed());
-    metrics::notify_delivery_outcome_by_app(app_id, outcome, 1);
-    action
+    Ok(action)
+}
+
+fn retry_failure(queue: &RetryQueue, attempts: u32, retry_after: Option<Duration>) -> Action {
+    if attempts >= queue.config.max_attempt_count {
+        Action::Dead
+    } else {
+        Action::Wait(retry_after.unwrap_or_else(|| queue.next_retry_at(attempts.saturating_sub(1))))
+    }
+}
+
+async fn persist_rejection(
+    queue: &RetryQueue,
+    state: &crate::AppState,
+    job: &mut RetryEnvelope,
+    device: &arkret_push::PushRegistrationRecord,
+    registration: &mut RegistrationBackoff,
+) -> Action {
+    if let Some(store) = &state.registration_handoff
+        && matches!(
+            tokio::time::timeout(
+                Duration::from_secs(15),
+                store.terminalize_provider_invalidation(&job.source_id, device)
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    {
+        registration.failures = 0;
+        job.last_error = "provider rejected device".into();
+        return Action::Dead;
+    }
+    job.last_error = "registration invalidation persistence failed".into();
+    registration.failed(queue)
+}
+
+fn record_settlement(
+    action: Action,
+    provider: &str,
+    observation: &DeliveryObservation,
+    delivered: Option<&PushNotificationEnvelope>,
+) {
+    use crate::metrics;
+    let app = observation.app.as_deref();
+    let outcome = match action {
+        Action::Delivered => "delivered",
+        Action::Wait(_) => "retry",
+        Action::Dead if observation.unknown => "unknown",
+        Action::Dead => "dead_letter",
+    };
+    match action {
+        Action::Dead => metrics::notify_dead_letter(
+            provider,
+            if observation.unknown {
+                "provider_result_unknown"
+            } else if app.is_some() || observation.rejected {
+                "provider_failure"
+            } else {
+                "registration_unknown"
+            },
+        ),
+        Action::Wait(_) => metrics::notify_retry_enqueued(provider),
+        Action::Delivered => {}
+    }
+    if let Some(app) = app {
+        if let Some(notification) = delivered {
+            crate::service::record_delivery(notification, provider, "accepted");
+        } else {
+            let status = match action {
+                Action::Dead if observation.unknown => "unknown",
+                Action::Dead => "rejected",
+                _ => "retryable",
+            };
+            metrics::notify_delivery_outcome_by_provider(provider, status, 1);
+        }
+        metrics::notify_retry_replayed(provider, outcome);
+        metrics::notify_delivery_outcome_by_app(app, outcome, 1);
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -1177,6 +1327,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(queue.pending_len(), 1);
         assert!(queue.dead_letter_snapshot(10).is_empty());
+        let pending = queue.mem().jobs[0].clone();
+        let recovered: RetryEnvelope =
+            serde_json::from_slice(&serde_json::to_vec(&pending).unwrap()).unwrap();
+        assert!(recovered.pending_invalidation);
     }
 
     #[tokio::test]
@@ -1363,8 +1517,45 @@ mod tests {
         let (depth, bytes) = a.run(|pg| pg.maintain(1024)).await.unwrap();
         assert_eq!(depth, 2);
         assert!(bytes > 0);
+        // Exercise the regular admission and replay paths, including more than
+        // two batches of receipts without jobs. The live pair must survive.
+        let receipt = |i: u32| Submission {
+            key: format!("receipt-{i}"),
+            key_hash: format!("hash-{i}"),
+            fingerprint: "body".into(),
+        };
+        for i in 0..600 {
+            assert!(matches!(
+                a.decide(&receipt(i), Some((response.clone(), vec![])))
+                    .await
+                    .unwrap(),
+                Decision::Committed(_)
+            ));
+        }
+        assert_eq!(a.run(|pg| pg.maintain(1024)).await.unwrap(), (depth, bytes));
+        assert!(matches!(
+            a.decide(&receipt(0), None).await.unwrap(),
+            Decision::Replay(_)
+        ));
+        assert_eq!(
+            a.run(Store::prune_expired_for_test).await.unwrap(),
+            (depth, bytes)
+        );
+        for i in [0, 255, 256, 512, 599] {
+            assert!(matches!(
+                a.decide(&receipt(i), None).await.unwrap(),
+                Decision::Miss
+            ));
+        }
+        assert!(matches!(
+            a.decide(&s, None).await.unwrap(),
+            Decision::Replay(_)
+        ));
         let first = a.claim().await.unwrap().unwrap();
-        let stale = a.claim().await.unwrap().unwrap();
+        let mut stale = a.claim().await.unwrap().unwrap();
+        stale.job.attempts = 3;
+        stale.job.last_error = "provider result unknown".into();
+        a.checkpoint(&stale).await.unwrap();
         assert!(b.claim().await.unwrap().is_none());
         assert!(a.settle(first, Action::Delivered).await.unwrap());
         let usage = a.run(|pg| pg.maintain(1024)).await.unwrap();
@@ -1376,6 +1567,9 @@ mod tests {
         c.run(|pg| pg.expire_for_test(false)).await.unwrap();
         let recovered = c.claim().await.unwrap().unwrap();
         assert_eq!(stale.id, recovered.id);
+        assert_eq!(recovered.job.attempts, 3);
+        assert_eq!(recovered.job.last_error, "provider result unknown");
+        assert!(c.checkpoint(&stale).await.is_err());
         assert!(!c.settle(stale, Action::Delivered).await.unwrap());
         assert!(
             c.settle(recovered, Action::Wait(Duration::ZERO))
@@ -1397,6 +1591,16 @@ mod tests {
         assert!(c.claim().await.unwrap().is_none());
         assert_eq!(c.run(|pg| pg.maintain(1024)).await.unwrap(), (0, 0));
         c.run(|pg| pg.check_quarantine_and_cleanup()).await.unwrap();
+    }
+
+    #[test]
+    fn ambiguous_dispatches_exhaust_the_same_budget_as_temporary_failures() {
+        let queue = RetryQueue::memory(RetryQueueConfig {
+            max_attempt_count: 2,
+            ..RetryQueueConfig::default()
+        });
+        assert!(matches!(retry_failure(&queue, 1, None), Action::Wait(_)));
+        assert!(matches!(retry_failure(&queue, 2, None), Action::Dead));
     }
 
     #[test]

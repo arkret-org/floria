@@ -164,13 +164,26 @@ impl Store {
     }
 
     pub(super) fn maintain(&self, capacity: i64) -> Result<(i64, i64)> {
+        self.maintain_with_retention(capacity, Duration::from_secs(24 * 60 * 60))
+    }
+
+    fn maintain_with_retention(&self, capacity: i64, retention: Duration) -> Result<(i64, i64)> {
+        let seconds = retention.as_secs_f64();
         self.pool.with_client(async |client|{
-            client.execute("DELETE FROM floria_notify_jobs WHERE id IN (SELECT id FROM floria_notify_jobs
-                WHERE gateway=$1 AND terminal='dead' ORDER BY due DESC,id DESC OFFSET $2 LIMIT 256)",&[&self.gateway,&capacity]).await?;
-            client.execute("DELETE FROM floria_notify_receipts WHERE gateway=$1 AND request_key IN
-                (SELECT r.request_key FROM floria_notify_receipts r WHERE r.gateway=$1 AND created_at < now()-interval '24 hours'
-                 AND NOT EXISTS (SELECT 1 FROM floria_notify_jobs j WHERE j.gateway=r.gateway AND j.request_key=r.request_key)
-                 ORDER BY created_at LIMIT 256)",&[&self.gateway]).await?;
+            // Separate short transactions. Skip rows another gateway worker
+            // is pruning and never remove receipts that still own a job.
+            for _ in 0..16 {
+                let dead = client.execute("DELETE FROM floria_notify_jobs WHERE id IN (
+                    SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal='dead'
+                    ORDER BY due DESC,id DESC OFFSET $2 LIMIT 256)", &[&self.gateway,&capacity]).await?;
+                let receipts = client.execute("DELETE FROM floria_notify_receipts WHERE gateway=$1 AND request_key IN
+                    (SELECT r.request_key FROM floria_notify_receipts r WHERE r.gateway=$1 AND created_at < now()-$2::float8*interval '1 second'
+                     AND NOT EXISTS (SELECT 1 FROM floria_notify_jobs j WHERE j.gateway=r.gateway AND j.request_key=r.request_key)
+                     ORDER BY created_at,request_key LIMIT 256 FOR UPDATE SKIP LOCKED)", &[&self.gateway, &seconds]).await?;
+                if dead < 256 && receipts < 256 {
+                    break;
+                }
+            }
             let row = client.query_one(
                 "SELECT pending_jobs,pending_bytes FROM floria_notify_usage WHERE gateway=$1",
                 &[&self.gateway],
@@ -203,17 +216,22 @@ impl Store {
         Ok(serde_json::from_slice(&self.cipher.open(raw)?)?)
     }
 
-    pub(super) fn settle(&self, claim: &Claim, action: Action) -> Result<bool> {
+    pub(super) fn save_claim(&self, claim: &Claim, action: Option<Action>) -> Result<bool> {
         self.pool.with_client(async |client|{
             let params:&[&(dyn tokio_postgres::types::ToSql+Sync)]=&[&claim.id,&claim.lease,&self.gateway];
             let changed=match action {
-                Action::Delivered=>client.execute("DELETE FROM floria_notify_jobs WHERE id=$1 AND lease=$2 AND gateway=$3
+                Some(Action::Delivered)=>client.execute("DELETE FROM floria_notify_jobs WHERE id=$1 AND lease=$2 AND gateway=$3
                     AND terminal IS NULL AND due>clock_timestamp()",params).await?,
                 _=>{
-                    let terminal=matches!(action,Action::Dead).then_some("dead");
-                    let delay=match action {Action::Wait(d)=>d.as_secs_f64(), _=>0.0};
+                    let terminal=matches!(action,Some(Action::Dead)).then_some("dead");
+                    // None checkpoints the attempt while retaining the current lease.
+                    let delay = match action {
+                        None => None,
+                        Some(Action::Wait(d)) => Some(d.as_secs_f64()),
+                        Some(_) => Some(0.0),
+                    };
                     let payload=self.cipher.encrypt(&serde_json::to_vec(&claim.job)?)?;
-                    client.execute("UPDATE floria_notify_jobs SET payload=$4,terminal=$5,due=clock_timestamp()+$6::float8*interval '1 second'
+                    client.execute("UPDATE floria_notify_jobs SET payload=$4,terminal=$5,due=COALESCE(clock_timestamp()+$6::float8*interval '1 second',due)
                         WHERE id=$1 AND lease=$2 AND gateway=$3 AND terminal IS NULL AND due>clock_timestamp()",
                         &[&claim.id,&claim.lease,&self.gateway,&payload,&terminal,&delay]).await?
                 }
@@ -232,6 +250,10 @@ impl Store {
 
 #[cfg(test)]
 impl Store {
+    pub(super) fn prune_expired_for_test(&self) -> Result<(i64, i64)> {
+        self.maintain_with_retention(1024, Duration::ZERO)
+    }
+
     pub(super) fn expire_for_test(&self, corrupt: bool) -> Result<()> {
         self.pool.with_client(async |c|{
             c.execute("UPDATE floria_notify_jobs SET due=now()-interval '1 second',payload=CASE WHEN $2 THEN 'broken' ELSE payload END WHERE gateway=$1 AND terminal IS NULL",&[&self.gateway,&corrupt]).await?;
