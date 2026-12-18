@@ -2,13 +2,12 @@ use serde_json::json;
 
 #[test]
 fn e2ee_late_recovery_access_kind_matches_push_wire_repr() {
-    let metadata =
-        serde_json::from_value::<arkret_push::PushAuditEnvelopeMetadata>(json!({
-            "access_kind": "e2ee_late_recovery",
-            "late_recovery_original_event_id":
-                "ak:event:AYf05kF8z4cSo8r6qmqXgu4KPuv2YtKBlsE00FOmblaz"
-        }))
-        .unwrap();
+    let metadata = serde_json::from_value::<arkret_push::PushAuditEnvelopeMetadata>(json!({
+        "access_kind": "e2ee_late_recovery",
+        "late_recovery_original_event_id":
+            "ak:event:AYf05kF8z4cSo8r6qmqXgu4KPuv2YtKBlsE00FOmblaz"
+    }))
+    .unwrap();
 
     assert_eq!(metadata.access_kind, "e2ee_late_recovery");
 }
@@ -44,15 +43,13 @@ fn targeted_and_productivity_wakeup_kinds_match_sdk_allow_list() {
         "scheduled_send",
         "expiry_invalidation",
     ] {
-        arkret_push::validate_push_notify_contract_shape(
-            &notify_request_with_wakeup_kind(kind),
-        )
-        .unwrap();
+        arkret_push::validate_push_notify_contract_shape(&notify_request_with_wakeup_kind(kind))
+            .unwrap();
     }
 
-    let err = arkret_push::validate_push_notify_contract_shape(
-        &notify_request_with_wakeup_kind("custom_kind"),
-    )
+    let err = arkret_push::validate_push_notify_contract_shape(&notify_request_with_wakeup_kind(
+        "custom_kind",
+    ))
     .unwrap_err();
     assert!(err.contains("assignment"));
     assert!(err.contains("schedule"));
@@ -65,9 +62,7 @@ fn targeted_and_productivity_wakeup_kinds_match_sdk_allow_list() {
 fn notify_ingress_rejects_removed_timing_hint() {
     let mut raw = serde_json::to_value(notify_request_with_wakeup_kind("message")).unwrap();
     raw["timing_profile_hint"] = json!("default");
-    assert!(
-        serde_json::from_value::<arkret_push::PushNotifyRequestBody>(raw).is_err()
-    );
+    assert!(serde_json::from_value::<arkret_push::PushNotifyRequestBody>(raw).is_err());
 }
 
 #[test]

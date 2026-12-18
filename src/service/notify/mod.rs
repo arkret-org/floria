@@ -159,23 +159,22 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         }
     };
 
-    let request =
-        match serde_json::from_slice::<arkret_push::PushNotifyRequestBody>(&body) {
-            Ok(request) => request,
-            Err(error) => {
-                tracing::warn!(error = %error, "expected Arkret push notify request body");
-                finish_error(
-                    res,
-                    StatusCode::BAD_REQUEST,
-                    arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
-                    "expected Arkret push notify request body",
-                    None,
-                    Some(&request_id),
-                    started,
-                );
-                return;
-            }
-        };
+    let request = match serde_json::from_slice::<arkret_push::PushNotifyRequestBody>(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::warn!(error = %error, "expected Arkret push notify request body");
+            finish_error(
+                res,
+                StatusCode::BAD_REQUEST,
+                arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
+                "expected Arkret push notify request body",
+                None,
+                Some(&request_id),
+                started,
+            );
+            return;
+        }
+    };
     // `push-notifications.md` §5.1: `operation_id` is determined by the URL path
     // (operationId `ak.edge.push.command.notify.v1`) and is no longer a body
     // field, so there is nothing to validate here.
