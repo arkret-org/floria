@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use arkret_rate_limit::MemoryUniformWindowRateLimiter;
+use arkret_server::MemoryUniformWindowRateLimiter;
 use redis::Commands;
 
 use crate::auth::redact_url_credentials;

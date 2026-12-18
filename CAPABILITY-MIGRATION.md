@@ -213,7 +213,7 @@ Two environmental constraints, recorded because they affect reproducibility:
 1. **The sibling `arkret-rust-sdk` checkout is under concurrent edit.** floria
    depends on `arkret-egress-reqwest`, `arkret-models-discovery`,
    `arkret-models-identity`, `arkret-models-integration`, `arkret-push`,
-   `arkret-rate-limit`, `arkret-retry`, `arkret-server`, `arkret-signatures`
+   `arkret-retry`, `arkret-server`, `arkret-signatures`
    and `arkret-wire` by path, so an error in any of them stops floria's build
    outright. Two such windows were observed during this task:
    - `crates/models-identity/src/signer_key_operations.rs` — three errors

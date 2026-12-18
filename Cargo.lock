@@ -266,12 +266,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "arkret-rate-limit"
+name = "arkret-retry"
 version = "0.3.0"
 
 [[package]]
-name = "arkret-retry"
+name = "arkret-server"
 version = "0.3.0"
+dependencies = [
+ "arkret-canonical",
+ "arkret-signatures",
+ "arkret-wire",
+ "chrono",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "arkret-signatures"
@@ -1116,8 +1124,8 @@ dependencies = [
  "arkret-models-discovery",
  "arkret-models-identity",
  "arkret-push",
- "arkret-rate-limit",
  "arkret-retry",
+ "arkret-server",
  "arkret-signatures",
  "arkret-wire",
  "async-trait",
