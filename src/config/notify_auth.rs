@@ -201,7 +201,7 @@ impl NotifyAuthConfig {
                 )
             })?;
             resolution
-                .validate_shape(&gateway_service_id, chrono::Utc::now())
+                .validate_shape(&gateway_service_id, arkret_canonical::Timestamp::now())
                 .context("http.notify_auth.gateway_service_resolution is invalid")?;
             if resolution.service_kind != arkret_wire::ServiceKind::PushGateway.as_str() {
                 bail!(

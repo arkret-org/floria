@@ -12,7 +12,6 @@ use arkret_wire::{Audience, DidCoreId, DidUrl, Hash, PayloadProof};
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use chrono::Utc;
 use hkdf::Hkdf;
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
@@ -65,7 +64,7 @@ struct EncryptedProviderRoute {
         skip_serializing_if = "Option::is_none",
         with = "arkret_canonical::serde_helpers::optional_canonical_timestamp"
     )]
-    expires_at: Option<chrono::DateTime<Utc>>,
+    expires_at: Option<arkret_canonical::Timestamp>,
 }
 
 struct ExistingRegistration {
@@ -255,7 +254,7 @@ impl RegistrationHandoffStore {
                 ),
                 &[&source.as_str(), &target.as_str(), &device.as_str()],
             ).await?;
-            let at = Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             let mut selected = None;
             for row in rows {
                 let registration_id: String = row.get(0);
@@ -323,7 +322,7 @@ impl RegistrationHandoffStore {
                 registration_id,
                 target,
                 device,
-                Utc::now(),
+                arkret_canonical::Timestamp::now(),
             )
             .await?;
             transaction.commit().await?;
@@ -532,7 +531,8 @@ impl RegistrationHandoffStore {
         request: &PushRegistrationHandoffRequestBody,
         request_digest: Hash,
     ) -> Result<PushRegistrationInstallationReceipt> {
-        let stored_at = arkret_canonical::normalize_timestamp_canonical(Utc::now());
+        let stored_at =
+            arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut receipt = PushRegistrationInstallationReceipt {
             registration_id: request.registration_id().clone(),
             push_target_id: request.push_target_id().clone(),
@@ -684,7 +684,7 @@ async fn tombstone_route(
     registration_id: &str,
     target: &arkret_wire::PushTargetId,
     device: &arkret_wire::DeviceId,
-    at: chrono::DateTime<Utc>,
+    at: arkret_canonical::Timestamp,
 ) -> Result<()> {
     transaction.execute(
         &format!(

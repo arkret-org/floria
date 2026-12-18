@@ -64,7 +64,7 @@ impl RegistrationDirectory {
             // boundary. This query never creates or repairs registrations.
             let transaction = client.build_transaction().read_only(true).start().await?;
             let rows = transaction.query("SELECT payload::text FROM public.push_devices WHERE payload->'account_id'->>'station_id' = $1 AND device_id = $2 AND push_gateway = $3", &[&source.as_str(), &device.as_str(), &gateway]).await?;
-            let at = chrono::Utc::now();
+            let at = arkret_canonical::Timestamp::now();
             let mut selected = None;
             for row in rows {
                 let registration: PushRegistrationRecord = serde_json::from_str(row.get::<_, &str>(0)).context("invalid durable push registration")?;
@@ -247,7 +247,8 @@ mod tests {
             .unwrap();
         assert_eq!(rotated.push_key.as_str(), "rotated-token");
         assert!(rotated.visible_notification_opt_in);
-        record.expires_at = Some(chrono::Utc::now() - chrono::Duration::seconds(1));
+        record.expires_at =
+            Some(arkret_canonical::Timestamp::now() - jiff::SignedDuration::from_secs(1));
         save(&record);
         assert!(
             directory

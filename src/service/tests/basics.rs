@@ -130,7 +130,7 @@ async fn gateway_publishes_exact_authenticated_service_resolution() {
         arkret_canonical::from_canonical_json_slice(&body).unwrap();
     assert_eq!(published, resolution);
     published
-        .validate_shape(&published.service_id, chrono::Utc::now())
+        .validate_shape(&published.service_id, arkret_canonical::Timestamp::now())
         .unwrap();
     assert_eq!(
         published.projection().unwrap().base_url,

@@ -3,8 +3,8 @@ use serde_json::json;
 pub(crate) fn test_gateway_service_resolution()
 -> arkret_models_identity::AuthenticatedServiceResolution {
     use arkret_models_identity::{
-        DidBindingEvidenceKind, DidBindingEvidenceReceipt, W3cDidDocument,
-        ResolutionMethodEvidenceBoundary, ResolutionMethodHistoryEvidence,
+        DidBindingEvidenceKind, DidBindingEvidenceReceipt, ResolutionMethodEvidenceBoundary,
+        ResolutionMethodHistoryEvidence, W3cDidDocument,
     };
 
     let did = arkret_wire::Did::new("did:web:push.example.com").unwrap();

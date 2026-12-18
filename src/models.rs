@@ -40,8 +40,7 @@ impl PushNotifyHttpResponse {
             .outcomes
             .iter()
             .filter(|outcome| {
-                outcome.gateway_status
-                    != arkret_push::PushNotifyGatewayStatus::Rejected
+                outcome.gateway_status != arkret_push::PushNotifyGatewayStatus::Rejected
             })
             .count()
     }
@@ -236,9 +235,7 @@ mod tests {
 
         assert_eq!(
             counts.badge,
-            Some(arkret_push::PushCountIndicator::Bucket(
-                "2-5".to_owned()
-            ))
+            Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned()))
         );
         assert_eq!(counts.unread_increment_count, Some(2));
         let wire = serde_json::to_value(&counts).unwrap();
@@ -252,9 +249,7 @@ mod tests {
         );
         assert_eq!(
             counts.missed_call,
-            Some(arkret_push::PushCountIndicator::Present(
-                false
-            ))
+            Some(arkret_push::PushCountIndicator::Present(false))
         );
     }
 
@@ -326,12 +321,11 @@ mod tests {
             "origin_id",
             "destination_id",
         ] {
-            let err =
-                serde_json::from_value::<arkret_push::PushNotifyRequestBody>(json!({
-                    field: "x",
-                    "devices": []
-                }))
-                .unwrap_err();
+            let err = serde_json::from_value::<arkret_push::PushNotifyRequestBody>(json!({
+                field: "x",
+                "devices": []
+            }))
+            .unwrap_err();
             assert!(
                 err.to_string().contains("unknown field"),
                 "expected `{field}` to be rejected in body, got: {err}"
@@ -347,12 +341,10 @@ mod tests {
                 "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             )
             .unwrap(),
-            vec![
-                arkret_push::PushGatewaySubmissionOutcome::accepted(
-                    arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000004")
-                        .unwrap(),
-                ),
-            ],
+            vec![arkret_push::PushGatewaySubmissionOutcome::accepted(
+                arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000004")
+                    .unwrap(),
+            )],
         );
 
         let encoded = serde_json::to_string(&response.body).unwrap();
