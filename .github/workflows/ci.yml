@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: e5120016144bdd3fbafa65f95de7a4a0e9b7a6e8
+          ref: 36a60a8bddd7c8bada2de16d68186f287d81be26
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -94,7 +94,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: e5120016144bdd3fbafa65f95de7a4a0e9b7a6e8
+          ref: 36a60a8bddd7c8bada2de16d68186f287d81be26
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -112,7 +112,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/coland
-          ref: eaab2e8031a0b3e1576d5ebba25b323e6763d3bb
+          ref: a6a0c528815b514167e9fd648de636901475e6e3
           path: coland
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -149,7 +149,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: e5120016144bdd3fbafa65f95de7a4a0e9b7a6e8
+          ref: 36a60a8bddd7c8bada2de16d68186f287d81be26
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
