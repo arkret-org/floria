@@ -134,7 +134,7 @@ struct CachedToken {
 
 impl ApnsPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config, base_dir: &Path) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "platform",
@@ -149,7 +149,7 @@ impl ApnsPushkin {
                 "inflight_request_limit",
                 "token_ttl_seconds",
             ],
-        );
+        )?;
         let pushkin_name = name.clone();
         let matcher = AppMatcher::new(name)?;
         let gate = ConcurrencyGate::new(inflight_limit(app)?);

@@ -229,7 +229,7 @@ enum WebpushError {
 
 impl WebpushPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config, base_dir: &Path) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "max_connections",
@@ -240,7 +240,7 @@ impl WebpushPushkin {
                 "ttl",
                 "inflight_request_limit",
             ],
-        );
+        )?;
         let matcher = AppMatcher::new(name)?;
         let gate = ConcurrencyGate::new(inflight_limit(app)?);
         let max_connections = max_connections(app)?.max(1);

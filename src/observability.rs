@@ -261,7 +261,6 @@ mod tests {
             level: TracingLevel::Warn,
             format: TracingFormat::Text,
             filter: None,
-            extra: serde_json::Map::new(),
         };
         let filter = build_env_filter_with_environment(&config, None);
         assert_eq!(format!("{filter}"), "warn");

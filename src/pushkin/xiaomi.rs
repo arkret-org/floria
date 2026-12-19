@@ -51,7 +51,7 @@ struct XiaomiConfig {
 
 impl XiaomiPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "app_secret",
@@ -70,7 +70,7 @@ impl XiaomiPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
 
         let app_secret = app
             .get_string("app_secret")?
@@ -258,10 +258,10 @@ impl XiaomiPushkin {
                     "Xiaomi Push rejected request: {} {}",
                     response.code, response.description
                 ))),
-                Err(_) if looks_like_invalid_registration(body) => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
-                }
-                Err(_) => Ok(vec![]),
+                Err(_) => Err(DispatchError::temporary(
+                    "invalid provider acknowledgement",
+                    retry_after,
+                )),
             },
             _ if looks_like_invalid_registration(body) => {
                 Ok(vec![device.push_key().unwrap_or_default().to_owned()])
@@ -469,6 +469,20 @@ mod tests {
             .unwrap();
 
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_acknowledgement_is_retryable() {
+        let adapter = pushkin();
+        let device = device();
+        let delay = std::time::Duration::from_secs(7);
+        for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
+            let error = adapter
+                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .unwrap_err();
+            assert!(error.is_temporary());
+            assert_eq!(error.retry_after(), Some(delay));
+        }
     }
 
     #[test]

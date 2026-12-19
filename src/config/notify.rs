@@ -3,13 +3,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
-
-use super::warn_unknown_fields;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NotifyRateLimitConfig {
     pub window_seconds: u64,
     pub per_origin_service: Option<u64>,
@@ -24,8 +21,6 @@ pub struct NotifyRateLimitConfig {
     /// off when Redis is unreachable. `permissive` opts into fail-open
     /// (rate limiting silently disabled during a Redis outage).
     pub redis_failure_policy: String,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for NotifyRateLimitConfig {
@@ -41,7 +36,6 @@ impl Default for NotifyRateLimitConfig {
             redis_url: None,
             key_prefix: "floria".to_owned(),
             redis_failure_policy: "strict".to_owned(),
-            extra: Map::new(),
         }
     }
 }
@@ -101,18 +95,11 @@ impl NotifyRateLimitConfig {
         }
         Ok(())
     }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.notify_rate_limits",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-    }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NotifyRetryQueueConfig {
     pub postgres_url: Option<String>,
     pub max_attempt_count: u32,
@@ -134,8 +121,6 @@ pub struct NotifyRetryQueueConfig {
     /// Grace period (seconds) the main task waits for the retry worker
     /// to finish in-flight dispatches at shutdown. Default 30s.
     pub grace_period_secs: u64,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for NotifyRetryQueueConfig {
@@ -153,7 +138,6 @@ impl Default for NotifyRetryQueueConfig {
             encryption_key: String::new(),
             encryption_key_file: None,
             grace_period_secs: 30,
-            extra: Map::new(),
         }
     }
 }
@@ -224,13 +208,6 @@ impl NotifyRetryQueueConfig {
             bail!("http.notify_retry_queue.max_backoff_seconds must be >= default_backoff_seconds");
         }
         Ok(())
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.notify_retry_queue",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 }
 

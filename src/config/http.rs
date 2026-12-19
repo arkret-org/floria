@@ -2,14 +2,11 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
 
 use super::notify::{NotifyRateLimitConfig, NotifyRetryQueueConfig};
 use super::notify_auth::NotifyAuthConfig;
 use super::registration_handoff::RegistrationHandoffConfig;
-use super::{
-    normalize_listen_addr, string_or_vec, validate_bearer_token_hashes, warn_unknown_fields,
-};
+use super::{normalize_listen_addr, string_or_vec, validate_bearer_token_hashes};
 
 pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] = ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
@@ -33,7 +30,7 @@ pub fn requires_pq_tls_probe(profiles: &[String]) -> bool {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct HttpConfig {
     pub port: u16,
     #[serde(deserialize_with = "string_or_vec")]
@@ -57,8 +54,6 @@ pub struct HttpConfig {
     pub internal_auth: InternalAuthConfig,
     pub notify_rate_limits: NotifyRateLimitConfig,
     pub notify_retry_queue: NotifyRetryQueueConfig,
-    #[serde(flatten)]
-    pub(super) extra: Map<String, Value>,
 }
 
 impl Default for HttpConfig {
@@ -77,7 +72,6 @@ impl Default for HttpConfig {
             internal_auth: InternalAuthConfig::default(),
             notify_rate_limits: NotifyRateLimitConfig::default(),
             notify_retry_queue: NotifyRetryQueueConfig::default(),
-            extra: Map::new(),
         }
     }
 }
@@ -91,18 +85,6 @@ impl HttpConfig {
             .iter()
             .map(|addr| normalize_listen_addr(addr, self.port))
             .collect()
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-        self.notify_auth.emit_startup_warnings();
-        self.registration_handoff.emit_startup_warnings();
-        self.internal_auth.emit_startup_warnings();
-        self.notify_rate_limits.emit_startup_warnings();
-        self.notify_retry_queue.emit_startup_warnings();
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -187,14 +169,12 @@ impl HttpConfig {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct InternalAuthConfig {
     #[serde(default, deserialize_with = "string_or_vec")]
     pub bearer_tokens: Vec<String>,
     #[serde(default, deserialize_with = "string_or_vec")]
     pub bearer_token_hashes: Vec<String>,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl fmt::Debug for InternalAuthConfig {
@@ -203,7 +183,6 @@ impl fmt::Debug for InternalAuthConfig {
         f.debug_struct("InternalAuthConfig")
             .field("bearer_tokens", &bearer_tokens)
             .field("bearer_token_hashes", &self.bearer_token_hashes.len())
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -211,13 +190,6 @@ impl fmt::Debug for InternalAuthConfig {
 impl InternalAuthConfig {
     pub fn enabled(&self) -> bool {
         !self.bearer_tokens.is_empty() || !self.bearer_token_hashes.is_empty()
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.internal_auth",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -241,7 +213,6 @@ impl Default for InternalAuthConfig {
         Self {
             bearer_tokens: Vec::new(),
             bearer_token_hashes: Vec::new(),
-            extra: Map::new(),
         }
     }
 }

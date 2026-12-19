@@ -189,7 +189,7 @@ pub(super) async fn record_rejected_devices_audit_or_finish(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
             arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
-            &message,
+            "notification audit unavailable",
             None,
             Some(request_id),
             started,

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -6,7 +6,6 @@ use std::{env, fs};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use tracing::warn;
 
 /// A trimmed configuration string, or `fallback` when it is blank.
 ///
@@ -58,7 +57,7 @@ pub use schema::config_json_schema;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub http: HttpConfig,
     pub audit: AuditConfig,
@@ -66,8 +65,6 @@ pub struct Config {
     pub metrics: MetricsConfig,
     pub proxy: Option<String>,
     pub apps: HashMap<String, AppConfig>,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for Config {
@@ -79,7 +76,6 @@ impl Default for Config {
             metrics: MetricsConfig::default(),
             proxy: None,
             apps: HashMap::new(),
-            extra: Map::new(),
         }
     }
 }
@@ -123,17 +119,6 @@ impl Config {
         }
         config.validate()?;
         Ok((config, path))
-    }
-
-    pub fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "configuration",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-        self.http.emit_startup_warnings();
-        self.audit.emit_startup_warnings();
-        self.log.emit_startup_warnings();
-        self.metrics.emit_startup_warnings();
     }
 
     pub fn outbound_proxy(&self) -> Option<&str> {
@@ -326,15 +311,13 @@ impl AppConfig {
         Ok(self.kind.as_str())
     }
 
-    pub fn warn_unknown_fields(&self, app_name: &str, known_keys: &[&str]) {
-        let known: HashSet<&str> = known_keys.iter().copied().collect();
-        let unknown = self
-            .extra
-            .keys()
-            .filter(|key| !known.contains(key.as_str()))
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        warn_unknown_fields(&format!("apps.{app_name}"), unknown);
+    pub fn validate_fields(&self, app_name: &str, known_keys: &[&str]) -> Result<()> {
+        for key in self.extra.keys() {
+            if !known_keys.contains(&key.as_str()) {
+                bail!("unknown configuration field apps.{app_name}.{key}");
+            }
+        }
+        Ok(())
     }
 
     pub fn get_string(&self, key: &str) -> Result<Option<String>> {
@@ -475,17 +458,4 @@ pub(crate) fn normalize_listen_addr(raw: &str, default_port: u16) -> Result<Stri
     }
 
     Ok(format!("[{addr}]:{default_port}"))
-}
-
-pub(crate) fn warn_unknown_fields(scope: &str, unknown_fields: Vec<&str>) {
-    if unknown_fields.is_empty() {
-        return;
-    }
-
-    let mut fields = unknown_fields;
-    fields.sort_unstable();
-    warn!(
-        "the following configuration fields in `{scope}` are not understood: {:?}",
-        fields
-    );
 }

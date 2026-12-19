@@ -59,7 +59,6 @@ fn formats_prometheus_ipv6_listen_address() {
         enabled: true,
         address: "::1".to_owned(),
         port: 9000,
-        extra: Map::new(),
     };
 
     assert_eq!(config.listen_addr().unwrap(), "[::1]:9000");
@@ -81,7 +80,6 @@ fn keeps_explicit_http_ports() {
         internal_auth: InternalAuthConfig::default(),
         notify_rate_limits: NotifyRateLimitConfig::default(),
         notify_retry_queue: NotifyRetryQueueConfig::default(),
-        extra: Map::new(),
     };
 
     assert_eq!(
@@ -106,7 +104,6 @@ fn supports_bracketed_ipv6_without_explicit_port() {
         internal_auth: InternalAuthConfig::default(),
         notify_rate_limits: NotifyRateLimitConfig::default(),
         notify_retry_queue: NotifyRetryQueueConfig::default(),
-        extra: Map::new(),
     };
 
     assert_eq!(config.listen_addrs().unwrap(), vec!["[::1]:5000"]);
@@ -603,5 +600,17 @@ fn plaintext_metadata_is_limited_to_the_registered_station_role() {
         ("principal_service", false),
     ] {
         assert_eq!(is_plaintext_eligible_service_kind(kind), allowed, "{kind}");
+    }
+}
+
+#[test]
+fn deployment_configuration_rejects_unknown_security_settings() {
+    for value in [
+        serde_json::json!({"htpt": {}}),
+        serde_json::json!({"http": {"notify_auth": {"replay_windows_seconds": 1}}}),
+        serde_json::json!({"http": {"notify_retry_queue": {"grace_period_sec": 30}}}),
+    ] {
+        let error = serde_json::from_value::<Config>(value).unwrap_err();
+        assert!(error.to_string().contains("unknown field"));
     }
 }

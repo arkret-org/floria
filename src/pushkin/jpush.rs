@@ -67,7 +67,7 @@ struct JpushConfig {
 
 impl JpushPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "app_key",
@@ -87,7 +87,7 @@ impl JpushPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
 
         let app_key = app
             .get_string("app_key")?

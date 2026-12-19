@@ -76,7 +76,7 @@ impl OppoPushkin {
         config: &Config,
         vendor: OppoVendor,
     ) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "app_key",
@@ -92,7 +92,7 @@ impl OppoPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
 
         let app_key = app
             .get_string("app_key")?
@@ -356,10 +356,10 @@ impl OppoPushkin {
                     self.vendor_name(),
                     response.message().unwrap_or_else(|| body.to_owned())
                 ))),
-                Err(_) if looks_like_invalid_target(body) => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
-                }
-                Err(_) => Ok(vec![]),
+                Err(_) => Err(DispatchError::temporary(
+                    "invalid provider acknowledgement",
+                    retry_after,
+                )),
             },
             _ if looks_like_invalid_target(body) => {
                 Ok(vec![device.push_key().unwrap_or_default().to_owned()])
@@ -453,8 +453,7 @@ fn oppo_error_message(vendor_name: &str, body: &str, status: StatusCode) -> Stri
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OppoAuthResponse {
-    #[serde(default)]
-    code: Option<i64>,
+    code: i64,
     #[serde(default)]
     message: Option<String>,
     #[serde(default)]
@@ -463,7 +462,7 @@ struct OppoAuthResponse {
 
 impl OppoAuthResponse {
     fn is_success(&self) -> bool {
-        self.code.unwrap_or(0) == 0
+        self.code == 0
     }
 
     fn message(self) -> Option<String> {
@@ -491,15 +490,14 @@ struct OppoAuthData {
 
 #[derive(Debug, Deserialize)]
 struct OppoSendResponse {
-    #[serde(default)]
-    code: Option<i64>,
+    code: i64,
     #[serde(default)]
     message: Option<String>,
 }
 
 impl OppoSendResponse {
     fn is_success(&self) -> bool {
-        self.code.unwrap_or(0) == 0
+        self.code == 0
     }
 
     fn is_invalid_target(&self) -> bool {
@@ -595,6 +593,20 @@ mod tests {
             body.pointer("/notification/action_parameters/action_type"),
             Some(&Value::Number(1.into()))
         );
+    }
+
+    #[test]
+    fn ambiguous_acknowledgement_is_retryable() {
+        let adapter = pushkin(OppoVendor::Oppo);
+        let device = device();
+        let delay = std::time::Duration::from_secs(7);
+        for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
+            let error = adapter
+                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .unwrap_err();
+            assert!(error.is_temporary());
+            assert_eq!(error.retry_after(), Some(delay));
+        }
     }
 
     #[test]

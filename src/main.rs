@@ -32,7 +32,6 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
     let _telemetry: TelemetryGuard =
         observability::init_telemetry(&config.observability()).context("initialise telemetry")?;
     tracing::info!(config = %path.display(), "using configuration file");
-    config.emit_startup_warnings();
     metrics::init();
 
     let registry = Arc::new(PushkinRegistry::from_config(&config)?);
@@ -187,64 +186,95 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
         poll_interval: std::time::Duration::from_millis(queue_config.poll_interval_ms),
         batch_item_count: queue_config.batch_item_count as usize,
     };
-    let retry_worker_handle = Some((
-        shutdown_tx,
-        tokio::spawn(floria::retry_queue::run_worker(
-            queue,
-            state.clone(),
-            worker_config,
-            shutdown_rx,
-        )),
-        queue_config.grace_period(),
+    let grace = queue_config.grace_period();
+    let router = Arc::new(build_router_with_access_log(
+        state.clone(),
+        &config.log.access,
     ));
-    let router = Arc::new(build_router_with_access_log(state, &config.log.access));
-
     let mut servers = JoinSet::new();
+    let mut handles = Vec::new();
     for bind in config.http.listen_addrs()? {
-        let router = router.clone();
+        let server = Server::new(TcpListener::new(bind.clone()).bind().await);
+        handles.push(server.handle());
+        let service = Service::new(router.clone()).catcher(salvo::catcher::Catcher::new(
+            salvo::catcher::ProblemGoal::new(),
+        ));
+        tracing::info!(listen = %bind, "starting server");
         servers.spawn(async move {
-            let acceptor = TcpListener::new(bind.clone()).bind().await;
-            tracing::info!(listen = %bind, "starting server");
-            let service = Service::new(router).catcher(salvo::catcher::Catcher::new(
-                salvo::catcher::ProblemGoal::new(),
-            ));
-            Server::new(acceptor).serve(service).await;
-            Result::<()>::Ok(())
+            server.serve(service).await;
         });
     }
     if config.metrics.prometheus.enabled {
         let bind = config.metrics.prometheus.listen_addr()?;
-        let router = metrics::build_router();
+        let server = Server::new(TcpListener::new(bind.clone()).bind().await);
+        handles.push(server.handle());
+        tracing::info!(listen = %bind, "starting prometheus metrics server");
         servers.spawn(async move {
-            let acceptor = TcpListener::new(bind.clone()).bind().await;
-            tracing::info!(listen = %bind, "starting prometheus metrics server");
-            Server::new(acceptor).serve(router).await;
-            Result::<()>::Ok(())
+            server.serve(metrics::build_router()).await;
         });
     }
 
-    while let Some(result) = servers.join_next().await {
-        result.context("server task join failure")??;
-    }
+    let mut worker = tokio::spawn(floria::retry_queue::run_worker(
+        queue,
+        state,
+        worker_config,
+        shutdown_rx,
+    ));
+    let mut worker_exited = false;
+    let outcome: Result<()> = tokio::select! {
+        signal = shutdown_signal() => signal.context("listen for termination signal"),
+        result = servers.join_next() => match result {
+            Some(Err(error)) => Err(error.into()),
+            _ => Err(anyhow::anyhow!("server exited unexpectedly")),
+        },
+        result = &mut worker => {
+            worker_exited = true;
+            match result {
+                Err(error) => Err(error.into()),
+                Ok(()) => Err(anyhow::anyhow!("retry worker exited unexpectedly")),
+            }
+        }
+    };
 
-    if let Some((shutdown, handle, grace)) = retry_worker_handle {
-        let _ = shutdown.send(true);
-        // Bounded wait so a stuck worker can't block shutdown forever.
-        tracing::info!(
-            grace_secs = grace.as_secs(),
-            "waiting for retry-queue worker to drain"
-        );
-        match tokio::time::timeout(grace, handle).await {
-            Ok(Ok(())) => tracing::info!("retry-queue worker exited cleanly"),
-            Ok(Err(error)) => tracing::warn!(error = %error, "retry-queue worker join error"),
-            Err(_) => tracing::warn!(
-                grace_secs = grace.as_secs(),
-                "retry-queue worker did not drain within grace period; abandoning"
-            ),
+    tracing::info!(
+        grace_secs = grace.as_secs(),
+        "draining listeners and retry worker"
+    );
+    let _ = shutdown_tx.send(true);
+    for handle in handles {
+        handle.stop_graceful(Some(grace));
+    }
+    let drain = async {
+        while let Some(result) = servers.join_next().await {
+            if let Err(error) = result {
+                tracing::warn!(%error, "server task failed during shutdown");
+            }
+        }
+        if !worker_exited && let Err(error) = (&mut worker).await {
+            tracing::warn!(%error, "retry worker failed during shutdown");
+        }
+    };
+    if tokio::time::timeout(grace, drain).await.is_err() {
+        tracing::warn!("shutdown grace period elapsed");
+        servers.abort_all();
+        worker.abort();
+    }
+    outcome
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
         }
     }
-
-    Ok(())
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 fn build_audit_sink(config: &Config, config_dir: &Path) -> Result<Option<Arc<dyn AuditSink>>> {

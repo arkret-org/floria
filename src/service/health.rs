@@ -120,7 +120,10 @@ pub(super) async fn ready(depot: &mut Depot, res: &mut Response) {
         res.render(Text::Plain("application state missing"));
         return;
     };
-    run_readiness(Arc::clone(state), res, ready_response).await;
+    run_readiness(Arc::clone(state), res, ready_response, |res| {
+        res.render(Text::Plain("not ready"))
+    })
+    .await;
 }
 
 fn ready_response(state: &AppState, res: &mut Response) {
@@ -129,19 +132,19 @@ fn ready_response(state: &AppState, res: &mut Response) {
     {
         tracing::warn!(error = %error, "readiness check failed");
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
-        res.render(Text::Plain(format!("not ready: {error}")));
+        res.render(Text::Plain("not ready"));
         return;
     }
     if let Err(error) = state.notify_auth.validate() {
         tracing::warn!(error = %error, "readiness auth config check failed");
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
-        res.render(Text::Plain(format!("not ready: {error}")));
+        res.render(Text::Plain("not ready"));
         return;
     }
     if let Err(error) = evaluate_pq_tls_probe(state) {
         tracing::warn!(error = %error, "readiness PQ-hybrid TLS probe check failed");
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
-        res.render(Text::Plain(format!("not ready: {error}")));
+        res.render(Text::Plain("not ready"));
         return;
     }
 
@@ -160,7 +163,12 @@ pub(super) async fn readyz(depot: &mut Depot, res: &mut Response) {
         })));
         return;
     };
-    run_readiness(Arc::clone(state), res, readyz_response).await;
+    run_readiness(Arc::clone(state), res, readyz_response, |res| {
+        res.render(Json(
+            json!({"ok":false,"service":"floria","error":"dependency check failed"}),
+        ));
+    })
+    .await;
 }
 
 fn readyz_response(state: &AppState, res: &mut Response) {
@@ -221,15 +229,18 @@ fn readyz_response(state: &AppState, res: &mut Response) {
             }),
             true,
         ),
-        Err(error) => (
-            json!({
-                "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
-                "required": true,
-                "ok": false,
-                "error": error,
-            }),
-            false,
-        ),
+        Err(error) => {
+            tracing::warn!(%error, "TLS deployment check failed");
+            (
+                json!({
+                    "name": crate::config::PQ_TLS_DEPLOYMENT_PROBE_ENV,
+                    "required": true,
+                    "ok": false,
+                    "error": "TLS deployment check failed",
+                }),
+                false,
+            )
+        }
     };
 
     let ok = provider_registry_ok && dependencies_ok && pq_probe_ok;
@@ -306,15 +317,18 @@ fn dependency_check(
             }),
             true,
         ),
-        Err(error) => (
-            json!({
-                "name": name,
-                "backend": backend,
-                "ok": false,
-                "error": error,
-            }),
-            false,
-        ),
+        Err(error) => {
+            tracing::warn!(%error, "dependency check failed");
+            (
+                json!({
+                    "name": name,
+                    "backend": backend,
+                    "ok": false,
+                    "error": "dependency check failed",
+                }),
+                false,
+            )
+        }
     }
 }
 
@@ -322,6 +336,7 @@ async fn run_readiness(
     state: Arc<AppState>,
     response: &mut Response,
     check: fn(&AppState, &mut Response),
+    unavailable: fn(&mut Response),
 ) {
     let operation = tokio::task::spawn_blocking(move || {
         let mut response = Response::new();
@@ -332,7 +347,7 @@ async fn run_readiness(
         Ok(Ok(result)) => *response = result,
         _ => {
             response.status_code(StatusCode::SERVICE_UNAVAILABLE);
-            response.render(Json(json!({"ok":false,"service":"floria","error":"dependency readiness timed out or failed"})));
+            unavailable(response);
         }
     }
 }

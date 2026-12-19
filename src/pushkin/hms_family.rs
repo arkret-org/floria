@@ -127,7 +127,7 @@ impl HmsPushkin {
     }
 
     fn new(name: String, app: &AppConfig, config: &Config, vendor: HmsVendor) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "app_id",
@@ -143,7 +143,7 @@ impl HmsPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
 
         let display = vendor.display();
         let app_id = vendor
@@ -437,19 +437,23 @@ fn handle_response(
             retry_after,
         )),
         200..=299 => match serde_json::from_str::<HmsSendResponse>(body) {
-            Ok(response) if response.code.as_deref().is_none_or(is_success_code) => Ok(vec![]),
+            Ok(response) if is_success_code(&response.code) => Ok(vec![]),
+            Ok(response) if response.code.trim().is_empty() => Err(DispatchError::temporary(
+                "missing provider acknowledgement code",
+                retry_after,
+            )),
             Ok(response) if response.is_invalid_token() => {
                 Ok(vec![device.push_key().unwrap_or_default().to_owned()])
             }
             Ok(response) => Err(DispatchError::remote(format!(
                 "{provider} rejected request: {} {}",
-                response.code.unwrap_or_else(|| status.as_u16().to_string()),
+                response.code,
                 response.msg.unwrap_or_else(|| body.to_owned())
             ))),
-            Err(_) if looks_like_invalid_token(body) => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
-            }
-            Err(_) => Ok(vec![]),
+            Err(_) => Err(DispatchError::temporary(
+                "invalid provider acknowledgement",
+                retry_after,
+            )),
         },
         _ if looks_like_invalid_token(body) => {
             Ok(vec![device.push_key().unwrap_or_default().to_owned()])
@@ -459,7 +463,7 @@ fn handle_response(
 }
 
 fn is_success_code(code: &str) -> bool {
-    matches!(code, "80000000" | "0" | "")
+    matches!(code, "80000000" | "0")
 }
 
 fn error_message(provider: &str, body: &str, status: StatusCode) -> String {
@@ -468,7 +472,7 @@ fn error_message(provider: &str, body: &str, status: StatusCode) -> String {
         .map(|response| {
             format!(
                 "{provider} rejected request: {} {}",
-                response.code.unwrap_or_else(|| status.as_u16().to_string()),
+                response.code,
                 response.msg.unwrap_or_else(|| body.to_owned())
             )
         })
@@ -477,8 +481,7 @@ fn error_message(provider: &str, body: &str, status: StatusCode) -> String {
 
 #[derive(Debug, Deserialize)]
 struct HmsSendResponse {
-    #[serde(default)]
-    code: Option<String>,
+    code: String,
     #[serde(default)]
     msg: Option<String>,
 }
@@ -604,6 +607,20 @@ mod tests {
                 "{} data must carry push_target_id: {data_blob}",
                 vendor.display()
             );
+        }
+    }
+
+    #[test]
+    fn ambiguous_acknowledgement_is_retryable() {
+        let adapter = pushkin(HmsVendor::Huawei, "com.example.huawei");
+        let device = device("com.example.huawei", "hw-token");
+        let delay = std::time::Duration::from_secs(7);
+        for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
+            let error = adapter
+                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .unwrap_err();
+            assert!(error.is_temporary());
+            assert_eq!(error.retry_after(), Some(delay));
         }
     }
 

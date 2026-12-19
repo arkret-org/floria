@@ -3,21 +3,16 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use arkret_wire::DidUrl;
 use serde::Deserialize;
-use serde_json::{Map, Value};
-
-use super::warn_unknown_fields;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RegistrationHandoffConfig {
     pub postgres_url: Option<String>,
     pub table: String,
     pub encryption_key_hex: Option<String>,
     pub receipt_signing_key_seed_hex: Option<String>,
     pub receipt_verification_method: Option<String>,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for RegistrationHandoffConfig {
@@ -28,7 +23,6 @@ impl Default for RegistrationHandoffConfig {
             encryption_key_hex: None,
             receipt_signing_key_seed_hex: None,
             receipt_verification_method: None,
-            extra: Map::new(),
         }
     }
 }
@@ -57,7 +51,6 @@ impl fmt::Debug for RegistrationHandoffConfig {
                 "receipt_verification_method",
                 &self.receipt_verification_method,
             )
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -83,13 +76,6 @@ impl RegistrationHandoffConfig {
         } else {
             table
         }
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.registration_handoff",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 
     pub fn validate(&self, gateway_service_id: Option<&arkret_wire::DidCoreId>) -> Result<()> {

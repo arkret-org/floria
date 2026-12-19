@@ -3,13 +3,12 @@ use std::fmt;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
 
-use super::{string_or_vec, validate_bearer_token_hashes, warn_unknown_fields};
+use super::{string_or_vec, validate_bearer_token_hashes};
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NotifyAuthConfig {
     #[serde(default, deserialize_with = "string_or_vec")]
     pub bearer_tokens: Vec<String>,
@@ -49,8 +48,6 @@ pub struct NotifyAuthConfig {
     pub service_principals: HashMap<String, NotifyServicePrincipalConfig>,
     pub nonce_store: NotifyNonceStoreConfig,
     pub replay_window_seconds: u64,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl fmt::Debug for NotifyAuthConfig {
@@ -97,7 +94,6 @@ impl fmt::Debug for NotifyAuthConfig {
             .field("service_principals", &service_principals)
             .field("nonce_store", &self.nonce_store)
             .field("replay_window_seconds", &self.replay_window_seconds)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -126,17 +122,6 @@ impl NotifyAuthConfig {
             || !self.service_principals.is_empty()
             || self.gateway_service_did.is_some()
             || self.require_message_signatures
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.notify_auth",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-        for (did, principal) in &self.service_principals {
-            principal.emit_startup_warnings(did);
-        }
-        self.nonce_store.emit_startup_warnings();
     }
 
     pub fn signature_max_skew_seconds(&self) -> u64 {
@@ -334,22 +319,19 @@ impl Default for NotifyAuthConfig {
             service_principals: HashMap::new(),
             nonce_store: NotifyNonceStoreConfig::default(),
             replay_window_seconds: 0,
-            extra: Map::new(),
         }
     }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NotifyNonceStoreConfig {
     pub backend: String,
     pub redis_url: Option<String>,
     pub key_prefix: String,
     /// Transport replay checks always fail closed.
     pub redis_failure_policy: String,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for NotifyNonceStoreConfig {
@@ -359,7 +341,6 @@ impl Default for NotifyNonceStoreConfig {
             redis_url: None,
             key_prefix: "floria".to_owned(),
             redis_failure_policy: "strict".to_owned(),
-            extra: Map::new(),
         }
     }
 }
@@ -375,13 +356,6 @@ impl NotifyNonceStoreConfig {
 
     pub fn failure_policy(&self) -> &str {
         super::trimmed_or(&self.redis_failure_policy, "strict")
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "http.notify_auth.nonce_store",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 
     pub fn validate(&self, replay_window_seconds: u64) -> Result<()> {
@@ -422,7 +396,7 @@ impl NotifyNonceStoreConfig {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NotifyServicePrincipalConfig {
     pub service_kind: Option<String>,
     pub allow_plaintext_metadata: bool,
@@ -449,8 +423,6 @@ pub struct NotifyServicePrincipalConfig {
     #[serde(default, deserialize_with = "string_or_vec")]
     pub mtls_subject_alt_names: Vec<String>,
     pub service_endpoint: Option<String>,
-    #[serde(flatten)]
-    pub(super) extra: Map<String, Value>,
 }
 
 impl fmt::Debug for NotifyServicePrincipalConfig {
@@ -471,7 +443,6 @@ impl fmt::Debug for NotifyServicePrincipalConfig {
             .field("mtls_subject_dn", &self.mtls_subject_dn)
             .field("mtls_subject_alt_names", &self.mtls_subject_alt_names)
             .field("service_endpoint", &self.service_endpoint)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -490,19 +461,11 @@ impl Default for NotifyServicePrincipalConfig {
             mtls_subject_dn: None,
             mtls_subject_alt_names: Vec::new(),
             service_endpoint: None,
-            extra: Map::new(),
         }
     }
 }
 
 impl NotifyServicePrincipalConfig {
-    fn emit_startup_warnings(&self, did: &str) {
-        warn_unknown_fields(
-            &format!("http.notify_auth.service_principals.{did}"),
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-    }
-
     fn validate(&self, did: &str) -> Result<()> {
         match (
             self.signature_verification_method.as_deref(),

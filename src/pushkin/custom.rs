@@ -78,7 +78,7 @@ enum CustomAuth {
 
 impl CustomPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config, base_dir: &Path) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "url",
@@ -91,7 +91,7 @@ impl CustomPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
         let matcher = AppMatcher::new(name)?;
         let gate = ConcurrencyGate::new(inflight_limit(app)?);
         let connection_semaphore = Arc::new(Semaphore::new(max_connections(app)?.max(1)));

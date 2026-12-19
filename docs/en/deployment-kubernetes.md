@@ -132,10 +132,11 @@ retry queue caches faster than they can refill).
 
 ## Rolling restart
 
-`rollout restart deployment/floria` is safe — the retry queue worker
-flushes its in-flight batch before the SIGTERM grace window ends, and
-the dedup cache is rebuilt from Redis on first request. Keep
-`terminationGracePeriodSeconds` at least 2x your retry queue
-`poll_interval_ms` so an in-flight batch can complete.
+On SIGTERM or Ctrl-C, Floria stops accepting HTTP and metrics connections
+and asks the retry worker to finish its current delivery. These tasks share
+the configured http.notify_retry_queue.grace_period_secs deadline (30 seconds
+by default). Set terminationGracePeriodSeconds above that deadline, including
+time for any preStop hook. If the deadline expires, unfinished deliveries
+remain subject to lease expiry and retry.
 
 [Published images, tag selection and digest pinning](../container-images.md)

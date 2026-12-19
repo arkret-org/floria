@@ -2,18 +2,15 @@ use std::fmt;
 
 use anyhow::{Result, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
 
-use super::{normalize_listen_addr, warn_unknown_fields};
+use super::normalize_listen_addr;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LogConfig {
     pub access: AccessLogConfig,
     pub setup: LogSetupConfig,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for LogConfig {
@@ -21,19 +18,7 @@ impl Default for LogConfig {
         Self {
             access: AccessLogConfig::default(),
             setup: LogSetupConfig::default(),
-            extra: Map::new(),
         }
-    }
-}
-
-impl LogConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "log",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-        self.access.emit_startup_warnings();
-        self.setup.emit_startup_warnings();
     }
 }
 
@@ -41,7 +26,7 @@ impl LogConfig {
 /// startup by [`crate::observability::init_telemetry`].
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LogSetupConfig {
     pub level: TracingLevel,
     pub format: TracingFormat,
@@ -49,8 +34,6 @@ pub struct LogSetupConfig {
     /// `"floria=debug,tower_http=info"`). When unset, falls back to
     /// `RUST_LOG` and finally to `level`.
     pub filter: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl Default for LogSetupConfig {
@@ -59,17 +42,7 @@ impl Default for LogSetupConfig {
             level: TracingLevel::Info,
             format: TracingFormat::Text,
             filter: None,
-            extra: Map::new(),
         }
-    }
-}
-
-impl LogSetupConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "log.setup",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 }
 
@@ -106,40 +79,26 @@ pub enum TracingFormat {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AccessLogConfig {
     pub x_forwarded_for: bool,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for AccessLogConfig {
     fn default() -> Self {
         Self {
             x_forwarded_for: false,
-            extra: Map::new(),
         }
-    }
-}
-
-impl AccessLogConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "log.access",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MetricsConfig {
     pub prometheus: PrometheusConfig,
     pub opentracing: OpentracingConfig,
     pub sentry: SentryConfig,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl Default for MetricsConfig {
@@ -148,20 +107,7 @@ impl Default for MetricsConfig {
             prometheus: PrometheusConfig::default(),
             opentracing: OpentracingConfig::default(),
             sentry: SentryConfig::default(),
-            extra: Map::new(),
         }
-    }
-}
-
-impl MetricsConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "metrics",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-        self.prometheus.emit_startup_warnings();
-        self.opentracing.emit_startup_warnings();
-        self.sentry.emit_startup_warnings();
     }
 }
 
@@ -171,15 +117,13 @@ impl MetricsConfig {
 /// configured.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OpentracingConfig {
     pub enabled: bool,
     pub endpoint: Option<String>,
     pub service_name: String,
     pub sample_rate: f64,
     pub timeout_seconds: u64,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl Default for OpentracingConfig {
@@ -190,19 +134,11 @@ impl Default for OpentracingConfig {
             service_name: "floria".to_owned(),
             sample_rate: 1.0,
             timeout_seconds: 10,
-            extra: Map::new(),
         }
     }
 }
 
 impl OpentracingConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "metrics.opentracing",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-    }
-
     pub fn validate(&self) -> Result<()> {
         if !self.enabled {
             return Ok(());
@@ -229,7 +165,7 @@ impl OpentracingConfig {
 /// subscriber so any `tracing::error!` (and panics) are forwarded.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SentryConfig {
     pub enabled: bool,
     pub dsn: Option<String>,
@@ -239,8 +175,6 @@ pub struct SentryConfig {
     pub sample_rate: f64,
     /// Fraction of transactions/spans to send (0.0–1.0).
     pub traces_sample_rate: f64,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl fmt::Debug for SentryConfig {
@@ -257,7 +191,6 @@ impl fmt::Debug for SentryConfig {
             .field("release", &self.release)
             .field("sample_rate", &self.sample_rate)
             .field("traces_sample_rate", &self.traces_sample_rate)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -271,19 +204,11 @@ impl Default for SentryConfig {
             release: None,
             sample_rate: 1.0,
             traces_sample_rate: 0.0,
-            extra: Map::new(),
         }
     }
 }
 
 impl SentryConfig {
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "metrics.sentry",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
-    }
-
     pub fn validate(&self) -> Result<()> {
         if !self.enabled {
             return Ok(());
@@ -342,13 +267,11 @@ impl ObservabilityConfig {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PrometheusConfig {
     pub enabled: bool,
     pub address: String,
     pub port: u16,
-    #[serde(flatten)]
-    pub(super) extra: Map<String, Value>,
 }
 
 impl Default for PrometheusConfig {
@@ -357,7 +280,6 @@ impl Default for PrometheusConfig {
             enabled: false,
             address: "127.0.0.1".to_owned(),
             port: 8000,
-            extra: Map::new(),
         }
     }
 }
@@ -370,12 +292,5 @@ impl PrometheusConfig {
             self.address.as_str()
         };
         normalize_listen_addr(address, self.port)
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "metrics.prometheus",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 }

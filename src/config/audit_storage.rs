@@ -2,20 +2,15 @@ use std::fmt;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
-use serde_json::{Map, Value};
-
-use super::warn_unknown_fields;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AuditConfig {
     pub backend: String,
     pub file_path: Option<String>,
     pub endpoint: Option<String>,
     pub bearer_token: Option<String>,
-    #[serde(flatten)]
-    extra: Map<String, Value>,
 }
 
 impl fmt::Debug for AuditConfig {
@@ -30,7 +25,6 @@ impl fmt::Debug for AuditConfig {
             .field("file_path", &self.file_path)
             .field("endpoint", &self.endpoint)
             .field("bearer_token", &bearer_token)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -42,7 +36,6 @@ impl Default for AuditConfig {
             file_path: None,
             endpoint: None,
             bearer_token: None,
-            extra: Map::new(),
         }
     }
 }
@@ -71,13 +64,6 @@ impl AuditConfig {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-    }
-
-    pub(super) fn emit_startup_warnings(&self) {
-        warn_unknown_fields(
-            "audit",
-            self.extra.keys().map(String::as_str).collect::<Vec<_>>(),
-        );
     }
 
     pub fn validate(&self) -> Result<()> {

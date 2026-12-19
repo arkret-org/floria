@@ -71,7 +71,7 @@ struct VivoConfig {
 
 impl VivoPushkin {
     pub fn new(name: String, app: &AppConfig, config: &Config) -> Result<Self> {
-        app.warn_unknown_fields(
+        app.validate_fields(
             &name,
             &[
                 "app_id",
@@ -99,7 +99,7 @@ impl VivoPushkin {
                 "max_connections",
                 "inflight_request_limit",
             ],
-        );
+        )?;
 
         let app_id = app_id_value(app, "app_id")?.context("vivo Push config requires app_id")?;
         let app_id_string = json_value_string(&app_id);
@@ -426,10 +426,10 @@ impl VivoPushkin {
                     "vivo Push rejected request: {} {}",
                     response.result, response.desc
                 ))),
-                Err(_) if looks_like_invalid_registration(body) => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
-                }
-                Err(_) => Ok(vec![]),
+                Err(_) => Err(DispatchError::temporary(
+                    "invalid provider acknowledgement",
+                    retry_after,
+                )),
             },
             _ if looks_like_invalid_registration(body) => {
                 Ok(vec![device.push_key().unwrap_or_default().to_owned()])
@@ -738,6 +738,20 @@ mod tests {
             ))
         );
         assert!(body.pointer("/requestId").and_then(Value::as_str).is_some());
+    }
+
+    #[test]
+    fn ambiguous_acknowledgement_is_retryable() {
+        let adapter = pushkin();
+        let device = device();
+        let delay = std::time::Duration::from_secs(7);
+        for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
+            let error = adapter
+                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .unwrap_err();
+            assert!(error.is_temporary());
+            assert_eq!(error.retry_after(), Some(delay));
+        }
     }
 
     #[test]
