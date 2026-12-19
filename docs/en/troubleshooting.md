@@ -42,10 +42,7 @@ see `docs/en/internal-endpoints.md`).
 
 ## Circuit breaker open
 
-**Symptom**: `floria_circuit_breaker_state{pushkin}=2` (open);
-delivery receipts show `status="retryable"` with
-`code="circuit_open"`; `/notify` returns 200 with all receipts in
-retryable state.
+**Symptom**: `floria_circuit_breaker_deferrals_total` increases for a provider while workers defer delivery on open routes.
 
 **Triage**:
 

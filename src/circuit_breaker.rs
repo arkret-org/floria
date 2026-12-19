@@ -16,7 +16,7 @@ pub struct CircuitBreakerConfig {
     /// There is no manual reset RPC in the current gateway contract, so
     /// the only reset path today is `open_for` elapsing. Operators should
     /// size `open_for` accordingly and watch the
-    /// `floria_circuit_breaker_state` metric; do not configure a very
+    /// `floria_circuit_breaker_deferrals_total` metric; do not configure a very
     /// long `open_for` expecting to clear it manually.
     pub open_for: Duration,
     /// Maximum number of distinct breaker-state slots to keep before

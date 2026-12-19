@@ -439,14 +439,6 @@ fn circuit_breaker_key(
     )
 }
 
-fn circuit_breaker_scope(notification: &PushNotificationEnvelope) -> (&'static str, Option<&str>) {
-    if notification.scope_route_token().is_some() {
-        ("scope", None)
-    } else {
-        ("realm", notification.realm_id())
-    }
-}
-
 pub struct RetryWorkerConfig {
     pub poll_interval: Duration,
     pub batch_item_count: usize,
@@ -601,6 +593,7 @@ async fn deliver(
             .as_ref()
             .is_some_and(|b| b.is_open(&key))
     {
+        metrics::circuit_breaker_deferred(&job.pushkin);
         return Ok(Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER));
     }
 
@@ -656,14 +649,11 @@ async fn deliver(
     let result =
         result.unwrap_or_else(|_| Err(DispatchError::temporary("provider result unknown", None)));
     if let Some(b) = &state.circuit_breaker {
-        let open = if result.is_ok() {
+        if result.is_ok() {
             b.record_success(&key);
-            false
         } else {
-            b.record_failure(&key)
-        };
-        let (kind, id) = circuit_breaker_scope(notification);
-        metrics::set_circuit_breaker_state(pushkin.name(), kind, id, if open { 2 } else { 0 });
+            b.record_failure(&key);
+        }
     }
     let action = match result {
         Ok(rejected) if rejected.is_empty() => Action::Delivered,

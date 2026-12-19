@@ -58,7 +58,7 @@ static NOTIFY_DELIVERY_BY_SCOPE_COUNTER: LazyLock<IntCounterVec> = LazyLock::new
     register_int_counter_vec!(
         "floria_notify_delivery_total",
         "Delivery outcomes by provider and scope",
-        &["provider", "scope_kind", "scope_id"]
+        &["provider", "scope_kind"]
     )
     .expect("register floria_notify_delivery_total")
 });
@@ -187,28 +187,13 @@ static RETRY_QUEUE_DEPTH_GAUGE: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("register floria_retry_queue_depth")
 });
 
-// P5 — labelled variant of `floria_retry_queue_depth`. Operators opt
-// `provider` and `scope_id` labels respect the same cardinality
-// posture as `floria_notify_delivery_total`: `scope_kind=realm` keeps
-// used when the detailed-label toggle is on AND the cardinality guard
-// has not tripped. Empty values are normalised to `_unknown` so the
-// metric does not leak `""` into dashboards.
-static NOTIFY_RETRY_QUEUE_DEPTH_LABELLED_GAUGE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
-    register_int_gauge_vec!(
-        "floria_notify_retry_queue_depth",
-        "Pending notify-dispatch retries by provider and scope",
-        &["provider", "scope_kind", "scope_id"]
+static CIRCUIT_BREAKER_DEFERRALS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    register_int_counter_vec!(
+        "floria_circuit_breaker_deferrals_total",
+        "Dispatch attempts deferred by an open circuit breaker",
+        &["pushkin"]
     )
-    .expect("register floria_notify_retry_queue_depth")
-});
-
-static CIRCUIT_BREAKER_STATE_GAUGE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
-    register_int_gauge_vec!(
-        "floria_circuit_breaker_state",
-        "Circuit breaker state by pushkin and scope: 0=closed, 2=open",
-        &["pushkin", "scope_kind", "scope_id"]
-    )
-    .expect("register floria_circuit_breaker_state")
+    .expect("register floria_circuit_breaker_deferrals_total")
 });
 
 pub fn init() {
@@ -231,8 +216,7 @@ pub fn init() {
     LazyLock::force(&NOTIFY_HANDLE_HISTOGRAM);
     LazyLock::force(&REQUESTS_IN_FLIGHT_GAUGE);
     LazyLock::force(&RETRY_QUEUE_DEPTH_GAUGE);
-    LazyLock::force(&NOTIFY_RETRY_QUEUE_DEPTH_LABELLED_GAUGE);
-    LazyLock::force(&CIRCUIT_BREAKER_STATE_GAUGE);
+    LazyLock::force(&CIRCUIT_BREAKER_DEFERRALS);
 }
 
 static RETRY_QUEUE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
@@ -248,46 +232,10 @@ pub fn set_retry_queue_usage(depth: i64, bytes: i64) {
     RETRY_QUEUE_BYTES.set(bytes);
 }
 
-/// Set the labelled retry-queue depth. Provider totals use the Realm label
-/// and aggregate under `_unknown` when no individual scope is supplied.
-pub fn set_notify_retry_queue_depth_labelled(
-    provider: &str,
-    scope_kind: &str,
-    scope_id: Option<&str>,
-    value: i64,
-) {
-    let provider = if provider.is_empty() {
-        "_unknown"
-    } else {
-        provider
-    };
-    let scope_id = scope_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("_unknown");
-    NOTIFY_RETRY_QUEUE_DEPTH_LABELLED_GAUGE
-        .with_label_values(&[provider, scope_kind, scope_id])
-        .set(value);
-}
-
-pub fn set_circuit_breaker_state(
-    pushkin: &str,
-    scope_kind: &str,
-    scope_id: Option<&str>,
-    state: i64,
-) {
-    let pushkin = if pushkin.is_empty() {
-        "_unknown"
-    } else {
-        pushkin
-    };
-    let scope_id = scope_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("_unknown");
-    CIRCUIT_BREAKER_STATE_GAUGE
-        .with_label_values(&[pushkin, scope_kind, scope_id])
-        .set(state);
+pub fn circuit_breaker_deferred(pushkin: &str) {
+    CIRCUIT_BREAKER_DEFERRALS
+        .with_label_values(&[pushkin])
+        .inc();
 }
 
 pub fn notification_received() {
@@ -339,24 +287,10 @@ pub fn notify_delivery_outcome_by_app(app_id: &str, outcome: &str, count: usize)
         .inc_by(count as u64);
 }
 
-/// otherwise `realm`. Empty `scope_id` is rendered as `_unknown` to
-/// keep the metric vector dense without leaking `""`.
-pub fn notify_delivery_by_scope(
-    provider: &str,
-    scope_kind: &str,
-    scope_id: Option<&str>,
-    count: usize,
-) {
-    if count == 0 {
-        return;
-    }
-    let scope_id = scope_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("_unknown");
+pub fn notify_delivery_by_scope(provider: &str, scope_kind: &str) {
     NOTIFY_DELIVERY_BY_SCOPE_COUNTER
-        .with_label_values(&[provider, scope_kind, scope_id])
-        .inc_by(count as u64);
+        .with_label_values(&[provider, scope_kind])
+        .inc();
 }
 
 pub fn notify_rate_limit_reject(scope: &str) {
@@ -492,7 +426,7 @@ mod tests {
         notify_delivery_outcomes(1, 2, 3, 4);
         notify_delivery_outcome_by_provider("apns", "accepted", 1);
         notify_delivery_outcome_by_app("com.example.app", "accepted", 1);
-        set_circuit_breaker_state("apns", "realm", Some("ak:realm:test"), 2);
+        circuit_breaker_deferred("apns");
         notify_rate_limit_reject("origin_service");
         notify_dedup_lookup("hit");
         audit_divert("policy_access", "success");
@@ -511,7 +445,7 @@ mod tests {
         assert!(body.contains("floria_notify_delivery_outcome_total"));
         assert!(body.contains("floria_notify_delivery_outcome_by_provider_total"));
         assert!(body.contains("floria_notify_delivery_outcome_by_app_total"));
-        assert!(body.contains("floria_circuit_breaker_state"));
+        assert!(body.contains("floria_circuit_breaker_deferrals_total"));
         assert!(body.contains("floria_notify_rate_limit_reject_total"));
         assert!(body.contains("floria_notify_dedup_lookup_total"));
         assert!(body.contains("floria_audit_divert_total"));

@@ -13,7 +13,7 @@ groups:
     interval: 30s
     rules:
       - alert: FloriaCircuitBreakerOpen
-        expr: max by (pushkin) (floria_circuit_breaker_state) == 2
+        expr: sum by (pushkin) (increase(floria_circuit_breaker_deferrals_total[5m])) > 0
         for: 5m
         labels: { severity: page, service: floria }
         annotations:
