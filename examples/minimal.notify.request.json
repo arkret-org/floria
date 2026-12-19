@@ -1,18 +1,10 @@
 {
-  "operation_id": "ak.edge.push.command.notify.v1",
   "notification": {
-    "realm_id": "ak:realm:AW2ArxAsk4QV_AskkaL7o8Oli_HF9cYojMSbnlxYnNs6",
     "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
     "wakeup_kind": "message",
-    "timing_profile_hint": "default",
-    "push_hint": "new_message",
-    "counts": {
-      "unread": 1
-    },
     "devices": [
       {
-        "app_id": "com.example.android.demo",
-        "push_key": "replace-with-device-token"
+        "device_id": "ak:device:0196419b-0000-7000-8000-000000000004"
       }
     ]
   }

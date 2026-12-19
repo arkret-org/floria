@@ -557,7 +557,7 @@ async fn readyz_endpoint_fails_when_registry_is_empty() {
 /// (production deployment checklist snapshot) so the codmin
 /// `/hardening` dashboard can aggregate it.
 #[tokio::test]
-async fn healthz_exposes_hardening_status() {
+async fn health_exposes_hardening_status() {
     let service = test_service(vec![]);
 
     let mut response = TestClient::get("http://127.0.0.1/health")

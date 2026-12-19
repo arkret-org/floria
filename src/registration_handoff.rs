@@ -145,10 +145,11 @@ impl RegistrationHandoffStore {
                 device_id TEXT NOT NULL,\
                 route_ciphertext TEXT NULL,\
                 receipt_json TEXT NOT NULL,\
+                revocation_receipt_json TEXT NULL,\
                 successor_registration_id TEXT NULL,\
                 stored_at TEXT NOT NULL,\
                 PRIMARY KEY (source_station_id, registration_id)\
-            ); ALTER TABLE {table} ADD COLUMN IF NOT EXISTS revocation_receipt_json TEXT",
+            )",
             table = self.table.as_sql(),
         );
         self.pool.with_client(async |client| {

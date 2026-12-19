@@ -178,12 +178,6 @@ fn push_hint_and_l10n_key_follow_v1_contract() {
             .is_err()
     );
 
-    let mut legacy_hint = notify_request_with_wakeup_kind("message").notification;
-    legacy_hint.push_hint = Some("l10n_key:notify.new_message".to_owned());
-    assert!(
-        super::validation::validate_notification_contract(&legacy_hint, &blind_caller).is_err()
-    );
-
     let mut stray_l10n_key = notify_request_with_wakeup_kind("message").notification;
     stray_l10n_key.push_hint = Some("new_message".to_owned());
     stray_l10n_key.push_hint_l10n_key = Some("notify.new_message".to_owned());

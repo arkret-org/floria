@@ -91,7 +91,7 @@ spec:
             - { name: http,    containerPort: 5000 }
             - { name: metrics, containerPort: 8000 }
           # The default Dockerfile HEALTHCHECK is a TCP probe. The
-          # Kubernetes probes below add the HTTP /ready and /healthz
+          # Kubernetes probes below add the HTTP /ready and /health
           # endpoints that floria publishes — keep both layers so a
           # half-broken process is taken out of rotation.
           readinessProbe:
@@ -100,7 +100,7 @@ spec:
             periodSeconds: 5
             failureThreshold: 3
           livenessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet: { path: /health, port: http }
             initialDelaySeconds: 15
             periodSeconds: 15
             failureThreshold: 5
@@ -123,7 +123,7 @@ spec:
 |--------------|-----------|---------|
 | `startupProbe`   | TCP `:5000`        | Wait until the listener is bound |
 | `readinessProbe` | HTTP `/ready`      | Returns 200 only when Redis + audit sinks are reachable |
-| `livenessProbe`  | HTTP `/healthz`    | Returns 200 while the tokio runtime is responsive |
+| `livenessProbe`  | HTTP `/health`    | Returns 200 while the tokio runtime is responsive |
 
 Use the readiness probe — NOT the liveness probe — to gate rollouts.
 A flaky Redis must temporarily remove the pod from service rather than

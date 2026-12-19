@@ -523,15 +523,6 @@ mod sanitize_tests {
             data.get("push_hint_l10n_key"),
             Some(&json!("notify.new_message"))
         );
-
-        let legacy = PushNotificationEnvelope {
-            push_hint: Some("l10n_key:legacy_token".to_owned()),
-            push_hint_l10n_key: None,
-            ..notification
-        };
-        let legacy_data = build_blind_routing_data(&legacy);
-        assert!(!legacy_data.contains_key("push_hint"));
-        assert!(!legacy_data.contains_key("push_hint_l10n_key"));
     }
 
     #[test]

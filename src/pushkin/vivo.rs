@@ -746,7 +746,7 @@ mod tests {
             .handle_response(
                 StatusCode::OK,
                 None,
-                r#"{"result":10302,"desc":"regId ä¸åˆæ³•","invalidUser":{"status":1,"userid":"regid"}}"#,
+                r#"{"result":10302,"desc":"invalid regId","invalidUser":{"status":1,"userid":"regid"}}"#,
                 &device(),
             )
             .unwrap();

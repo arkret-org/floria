@@ -601,7 +601,7 @@ com.example.oppo {
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `app_key` | string | *required* | OPlus app key |
-| `master_secret` | string | *required* | Master secret (`app_secret` is a legacy spelling; if both are set they must match) |
+| `master_secret` | string | *required* | Master secret |
 | `auth_url` | string | OPPO default | Auth URL override |
 | `api_base_url` | string | OPPO default | API base URL override |
 | `channel_id` | string | — | Notification channel |

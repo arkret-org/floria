@@ -790,9 +790,7 @@ fn record_settlement(
 }
 #[cfg(test)]
 mod tests {
-    mod capacity_probe {
-        include!("retry_queue/capacity_probe.rs");
-    }
+    mod capacity_probe;
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -26,41 +26,6 @@ static NOTIFY_REQUEST_CACHE_HITS_COUNTER: LazyLock<IntCounter> = LazyLock::new(|
     .expect("register floria_notify_request_cache_hits")
 });
 
-static NOTIFY_DEVICE_SKIP_HITS_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
-    register_int_counter!(
-        "floria_notify_device_skip_hits",
-        "Number of devices skipped because they were already delivered within the dedup ttl"
-    )
-    .expect("register floria_notify_device_skip_hits")
-});
-
-static NOTIFY_DEVICE_SKIP_BY_PUSHKIN_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
-        "floria_notify_device_skip_by_pushkin",
-        "Number of devices skipped because they were already delivered within the dedup ttl, grouped by pushkin",
-        &["pushkin"]
-    )
-    .expect("register floria_notify_device_skip_by_pushkin")
-});
-
-static NOTIFY_PARTIAL_SUCCESS_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
-        "floria_notify_partial_success_total",
-        "Number of /notify requests that had at least one successful delivery and at least one non-success outcome",
-        &["code"]
-    )
-    .expect("register floria_notify_partial_success_total")
-});
-
-static NOTIFY_RETRY_WITH_SKIPS_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
-        "floria_notify_retry_with_skips_total",
-        "Number of /notify requests that skipped at least one previously delivered device",
-        &["code"]
-    )
-    .expect("register floria_notify_retry_with_skips_total")
-});
-
 static NOTIFY_DELIVERY_OUTCOME_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
         "floria_notify_delivery_outcome_total",
@@ -214,14 +179,6 @@ static REQUESTS_IN_FLIGHT_GAUGE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
     .expect("register floria_requests_in_flight")
 });
 
-static DEVICE_DEDUP_CACHE_SIZE_GAUGE: LazyLock<IntGauge> = LazyLock::new(|| {
-    register_int_gauge!(
-        "floria_device_dedup_cache_size",
-        "Number of per-device dedup entries currently held in the in-process dedup cache"
-    )
-    .expect("register floria_device_dedup_cache_size")
-});
-
 static RETRY_QUEUE_DEPTH_GAUGE: LazyLock<IntGauge> = LazyLock::new(|| {
     register_int_gauge!(
         "floria_retry_queue_depth",
@@ -257,10 +214,6 @@ static CIRCUIT_BREAKER_STATE_GAUGE: LazyLock<IntGaugeVec> = LazyLock::new(|| {
 pub fn init() {
     LazyLock::force(&NOTIFS_RECEIVED_COUNTER);
     LazyLock::force(&NOTIFY_REQUEST_CACHE_HITS_COUNTER);
-    LazyLock::force(&NOTIFY_DEVICE_SKIP_HITS_COUNTER);
-    LazyLock::force(&NOTIFY_DEVICE_SKIP_BY_PUSHKIN_COUNTER);
-    LazyLock::force(&NOTIFY_PARTIAL_SUCCESS_COUNTER);
-    LazyLock::force(&NOTIFY_RETRY_WITH_SKIPS_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_PROVIDER_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_APP_COUNTER);
@@ -277,14 +230,9 @@ pub fn init() {
     LazyLock::force(&PUSHGATEWAY_HTTP_RESPONSES_COUNTER);
     LazyLock::force(&NOTIFY_HANDLE_HISTOGRAM);
     LazyLock::force(&REQUESTS_IN_FLIGHT_GAUGE);
-    LazyLock::force(&DEVICE_DEDUP_CACHE_SIZE_GAUGE);
     LazyLock::force(&RETRY_QUEUE_DEPTH_GAUGE);
     LazyLock::force(&NOTIFY_RETRY_QUEUE_DEPTH_LABELLED_GAUGE);
     LazyLock::force(&CIRCUIT_BREAKER_STATE_GAUGE);
-}
-
-pub fn set_device_dedup_cache_size(value: i64) {
-    DEVICE_DEDUP_CACHE_SIZE_GAUGE.set(value);
 }
 
 static RETRY_QUEUE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
@@ -348,30 +296,6 @@ pub fn notification_received() {
 
 pub fn notify_request_cache_hit() {
     NOTIFY_REQUEST_CACHE_HITS_COUNTER.inc();
-}
-
-pub fn notify_device_skip_hit(count: usize) {
-    NOTIFY_DEVICE_SKIP_HITS_COUNTER.inc_by(count as u64);
-}
-
-pub fn notify_device_skip_by_pushkin(pushkin: &str, count: usize) {
-    NOTIFY_DEVICE_SKIP_BY_PUSHKIN_COUNTER
-        .with_label_values(&[pushkin])
-        .inc_by(count as u64);
-}
-
-pub fn notify_partial_success(status: StatusCode) {
-    let code = status.as_u16().to_string();
-    NOTIFY_PARTIAL_SUCCESS_COUNTER
-        .with_label_values(&[code.as_str()])
-        .inc();
-}
-
-pub fn notify_retry_with_skips(status: StatusCode) {
-    let code = status.as_u16().to_string();
-    NOTIFY_RETRY_WITH_SKIPS_COUNTER
-        .with_label_values(&[code.as_str()])
-        .inc();
 }
 
 pub fn notify_delivery_outcomes(accepted: usize, rejected: usize, retryable: usize, failed: usize) {
@@ -565,10 +489,6 @@ mod tests {
         init();
         notification_received();
         notify_request_cache_hit();
-        notify_device_skip_hit(2);
-        notify_device_skip_by_pushkin("com.example.app", 1);
-        notify_partial_success(StatusCode::OK);
-        notify_retry_with_skips(StatusCode::SERVICE_UNAVAILABLE);
         notify_delivery_outcomes(1, 2, 3, 4);
         notify_delivery_outcome_by_provider("apns", "accepted", 1);
         notify_delivery_outcome_by_app("com.example.app", "accepted", 1);
@@ -588,10 +508,6 @@ mod tests {
         let body = response.take_string().await.unwrap();
         assert!(body.contains("floria_notifications_received"));
         assert!(body.contains("floria_notify_request_cache_hits"));
-        assert!(body.contains("floria_notify_device_skip_hits"));
-        assert!(body.contains("floria_notify_device_skip_by_pushkin"));
-        assert!(body.contains("floria_notify_partial_success_total"));
-        assert!(body.contains("floria_notify_retry_with_skips_total"));
         assert!(body.contains("floria_notify_delivery_outcome_total"));
         assert!(body.contains("floria_notify_delivery_outcome_by_provider_total"));
         assert!(body.contains("floria_notify_delivery_outcome_by_app_total"));

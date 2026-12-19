@@ -538,7 +538,7 @@ com.example.oppo {
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
 | `app_key` | string | *必填* | OPlus App Key |
-| `master_secret` | string | *必填* | Master Secret（`app_secret` 是旧拼写；若同时设置则必须相同） |
+| `master_secret` | string | *必填* | Master Secret |
 | `auth_url` | string | OPPO 默认 | Auth URL 覆盖 |
 | `api_base_url` | string | OPPO 默认 | API Base URL 覆盖 |
 | `channel_id` | string | — | 通知通道 |

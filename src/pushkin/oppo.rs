@@ -81,7 +81,6 @@ impl OppoPushkin {
             &[
                 "app_key",
                 "master_secret",
-                "app_secret",
                 "auth_url",
                 "api_base_url",
                 "request",
@@ -98,10 +97,9 @@ impl OppoPushkin {
         let app_key = app
             .get_string("app_key")?
             .context("OPPO Push config requires app_key")?;
-        let master_secret = resolve_master_secret(
-            app.get_string("master_secret")?,
-            app.get_string("app_secret")?,
-        )?;
+        let master_secret = app
+            .get_string("master_secret")?
+            .context("OPPO Push config requires master_secret")?;
         let auth_url = app
             .get_string("auth_url")?
             .unwrap_or_else(|| OPPO_AUTH_URL.to_owned());
@@ -514,41 +512,11 @@ impl OppoSendResponse {
     }
 }
 
-fn resolve_master_secret(canonical: Option<String>, legacy: Option<String>) -> Result<String> {
-    if let (Some(canonical), Some(legacy)) = (&canonical, &legacy)
-        && canonical != legacy
-    {
-        anyhow::bail!("OPPO Push config specifies conflicting master_secret and app_secret values");
-    }
-    canonical
-        .or(legacy)
-        .context("OPPO Push config requires master_secret or app_secret")
-}
-
 #[cfg(test)]
 mod tests {
     use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 
     use super::*;
-
-    #[test]
-    fn master_secret_alias_never_overrides_a_conflicting_value() {
-        let canonical = "example-canonical";
-        let alternate = "example-alternate";
-        let result = resolve_master_secret(Some(canonical.to_owned()), Some(alternate.to_owned()));
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("conflicting master_secret and app_secret"));
-        assert!(!error.contains(canonical));
-        assert!(!error.contains(alternate));
-        assert_eq!(
-            resolve_master_secret(None, Some(alternate.to_owned())).unwrap(),
-            alternate
-        );
-        assert_eq!(
-            resolve_master_secret(Some(canonical.to_owned()), Some(canonical.to_owned())).unwrap(),
-            canonical
-        );
-    }
 
     fn device() -> PushRegistrationRecord {
         crate::pushkin::test_fixtures::device("com.example.oppo", "target-value")
