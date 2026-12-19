@@ -121,15 +121,6 @@ fn derive_alert(notification: &PushNotificationEnvelope) -> Option<(String, Stri
     let summary = match notification.wakeup_kind.as_deref() {
         Some("message") => message_summary(notification, &sender),
         Some("call_invite") => format!("{sender} started a voice call"),
-        Some("member")
-            if notification.user_is_target == Some(true)
-                && notification.membership.as_deref() == Some("invite") =>
-        {
-            match scope_title {
-                Some(scope_title) => format!("{sender} invited you to {scope_title}"),
-                None => format!("{sender} invited you"),
-            }
-        }
         Some(event_type) => format!("{sender} sent {event_type}"),
         None => fallback_summary(notification, &sender),
     };
@@ -288,56 +279,6 @@ mod tests {
         assert_eq!(
             payload.data.get("priority"),
             Some(&Value::String("normal".to_owned()))
-        );
-    }
-
-    #[test]
-    fn invitation_uses_human_readable_summary() {
-        let payload = build_android_notification_payload(
-            &PushNotificationEnvelope {
-                strand_title: Some("Nebula".to_owned()),
-                realm_title: None,
-                priority: None,
-                membership: Some("invite".to_owned()),
-                sender_actor_display_name: Some("Major Tom".to_owned()),
-                event_id: Some(
-                    arkret_wire::EventId::new(
-                        "ak:event:AfUeGRE3CFApB-5spxARHjovex9S5j5RWL8mAUSkpOMS",
-                    )
-                    .unwrap(),
-                ),
-                message_id: None,
-                strand_id: Some(
-                    arkret_wire::StrandId::new(
-                        "ak:strand:AZfy3leHQNK3ezr_x4HPHq09HrnS3Eb6wM-IwyFH8fQD",
-                    )
-                    .unwrap(),
-                ),
-                user_is_target: Some(true),
-                push_target_id: Some(
-                    arkret_wire::PushTargetId::new(
-                        "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-                    )
-                    .unwrap(),
-                ),
-                wakeup_kind: Some("member".to_owned()),
-                push_hint: None,
-                devices: vec![arkret_push::PushDeviceRoute {
-                    device_id: device().device_id,
-                }],
-                counts: Some(PushCounts::default()),
-                ..Default::default()
-            },
-            Map::new(),
-            true,
-            true,
-        )
-        .unwrap();
-
-        assert_eq!(payload.title.as_deref(), Some("Nebula"));
-        assert_eq!(
-            payload.body.as_deref(),
-            Some("Major Tom invited you to Nebula")
         );
     }
 

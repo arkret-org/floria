@@ -277,7 +277,7 @@ fn authenticate_bearer_request(
     // declare an origin_id and present a bearer credential
     // configured for THAT principal. This blocks a stolen gateway
     // bearer token from being used to impersonate an arbitrary tenant
-    // by spoofing the X-Arkret-Origin-Service-ID header.
+    // by spoofing the Source-Service-ID header.
     if auth.bind_bearer_to_origin_id {
         let Some(origin_id) = origin_id else {
             tracing::warn!(

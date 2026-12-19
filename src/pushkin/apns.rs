@@ -369,19 +369,6 @@ impl ApnsPushkin {
                     loc_key = Some("VOICE_CALL_FROM_USER");
                     loc_args = vec![from_display];
                 }
-                Some("member")
-                    if notification.user_is_target == Some(true)
-                        && notification.membership.as_deref() == Some("invite") =>
-                {
-                    if let Some(scope_title) = notification.scope_title() {
-                        loc_key = Some("USER_INVITE_TO_NAMED_ROOM");
-                        loc_args =
-                            vec![from_display, trim_chars(scope_title, APNS_MAX_FIELD_LENGTH)];
-                    } else {
-                        loc_key = Some("USER_INVITE_TO_CHAT");
-                        loc_args = vec![from_display];
-                    }
-                }
                 Some(_) => {
                     if let Some(scope_title) = notification.scope_title() {
                         loc_key = Some("MSG_FROM_USER_IN_ROOM");
