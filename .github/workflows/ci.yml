@@ -31,7 +31,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: 971d1ac268a3a6ddde7272fe14410558b2ca9aee
+          ref: 23c702167583dfe7cbf22e4f33062e8f0df515d4
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -94,7 +94,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: 971d1ac268a3a6ddde7272fe14410558b2ca9aee
+          ref: 23c702167583dfe7cbf22e4f33062e8f0df515d4
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -149,7 +149,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: 971d1ac268a3a6ddde7272fe14410558b2ca9aee
+          ref: 23c702167583dfe7cbf22e4f33062e8f0df515d4
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 

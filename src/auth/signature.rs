@@ -21,7 +21,7 @@ pub(super) fn verify_message_signature(
     principal: &NotifyServicePrincipalConfig,
     origin_id: &DidCoreId,
     request_id: &str,
-) -> Result<(), AuthFailure> {
+) -> Result<sdk_sig::SignatureInput, AuthFailure> {
     let key_id = principal.signature_verification_method.as_deref().ok_or_else(|| {
         tracing::warn!(
             request_id,
@@ -50,33 +50,6 @@ pub(super) fn verify_message_signature(
             }
         })?;
 
-    // ----- header pull + parse via SDK ----------------------------------
-    let raw_signature_input = req
-        .header::<String>(SIGNATURE_INPUT_HEADER)
-        .ok_or_else(|| AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::UNAUTHENTICATED,
-            message: "missing Signature-Input header".to_owned(),
-        })?;
-    let signature_input =
-        sdk_sig::parse_signature_input(&raw_signature_input).map_err(map_signature_input_error)?;
-
-    if req.header::<String>(SIGNATURE_HEADER).is_none() {
-        return Err(AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::UNAUTHENTICATED,
-            message: "missing Signature header".to_owned(),
-        });
-    }
-
-    // ----- policy checks (key_id, alg, required components, skew) ------
-    if signature_input.key_id != key_id {
-        return Err(AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-            message: "Signature key_id does not match configured service principal".to_owned(),
-        });
-    }
     let now = unix_now_secs();
     let public_key_bytes = hex::decode(public_key_hex).map_err(|_| AuthFailure {
         status: StatusCode::UNAUTHORIZED,
@@ -96,16 +69,18 @@ pub(super) fn verify_message_signature(
         .path_and_query()
         .map(|value| value.as_str().to_owned())
         .unwrap_or_else(|| req.uri().path().to_owned());
-    let headers: Vec<(String, String)> = req
+    let headers = req
         .headers()
         .iter()
         .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                value.to_str().unwrap_or_default().to_owned(),
-            )
+            let value = value.to_str().map_err(|_| AuthFailure {
+                status: StatusCode::UNAUTHORIZED,
+                code: arkret_wire::ErrorCode::SIGNATURE_INVALID,
+                message: "invalid HTTP signature header encoding".to_owned(),
+            })?;
+            Ok((name.as_str(), value))
         })
-        .collect();
+        .collect::<Result<Vec<_>, AuthFailure>>()?;
     let registration = arkret_wire::ServiceOperationId::EdgePushRegistrationCommandApplyV1
         .matches_http_request(req.method().as_str(), req.uri().path());
     // Registration replay uses the signed body. Notify always requires an
@@ -120,22 +95,27 @@ pub(super) fn verify_message_signature(
         conditionals,
     )
     .map_err(|error| map_http_message_error(HttpMessageVerificationError::Policy(error)))?;
-    sdk_sig::verify_signed_canonical_json_message(
+    let verified = sdk_sig::verify_signed_canonical_json_message(
         req.method().as_str(),
         &target_uri,
         &authority,
         &path,
-        headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str())),
-        req.header::<String>("content-encoding").is_some(),
+        headers,
+        req.headers().contains_key("content-encoding"),
         body,
         &public_key,
         &policy,
         now,
     )
-    .map(|_| ())
-    .map_err(map_http_message_error)
+    .map_err(map_http_message_error)?;
+    if verified.signature_input.key_id != key_id {
+        return Err(AuthFailure {
+            status: StatusCode::UNAUTHORIZED,
+            code: arkret_wire::ErrorCode::SIGNATURE_INVALID,
+            message: "Signature key_id does not match configured service principal".to_owned(),
+        });
+    }
+    Ok(verified.signature_input)
 }
 
 /// Re-verify the RFC 9530 `Content-Digest` against the raw body and
@@ -174,11 +154,6 @@ pub(super) fn verified_content_digest(req: &Request, body: &[u8]) -> Result<Stri
     Ok(parsed.wire_value)
 }
 
-/// Map an SDK `Signature-Input` parse failure into floria's
-/// [`AuthFailure`] shape. The previous in-tree parser produced
-/// per-failure messages like "Signature-Input is missing created" — we
-/// preserve those exact wordings where the SDK error pinpoints the
-/// same offending parameter so log scrapers and tests don't break.
 fn map_signature_input_error(err: SignatureError) -> AuthFailure {
     let code = match &err {
         SignatureError::MissingSignatureInputParameter("nonce")
@@ -226,6 +201,19 @@ fn map_http_message_error(err: HttpMessageVerificationError) -> AuthFailure {
         _ => arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
     };
     let message = match err {
+        HttpMessageVerificationError::MissingHeader(name @ ("Signature" | "Signature-Input")) => {
+            return AuthFailure {
+                status: StatusCode::UNAUTHORIZED,
+                code: arkret_wire::ErrorCode::UNAUTHENTICATED,
+                message: format!("missing {name} header"),
+            };
+        }
+        HttpMessageVerificationError::Signature(
+            error @ (SignatureError::MissingSignatureInputParameter(_)
+            | SignatureError::InvalidSignatureInputParameter(_)
+            | SignatureError::MalformedSignatureInput
+            | SignatureError::EmptyCoveredComponents),
+        ) => return map_signature_input_error(error),
         HttpMessageVerificationError::ContentEncodingNotAllowed => {
             "signed JSON requests must not use Content-Encoding".to_owned()
         }
@@ -263,13 +251,13 @@ fn map_http_message_error(err: HttpMessageVerificationError) -> AuthFailure {
 }
 
 pub(super) fn has_signature_headers(req: &Request) -> bool {
-    req.header::<String>(SIGNATURE_INPUT_HEADER).is_some()
-        || req.header::<String>(SIGNATURE_HEADER).is_some()
+    req.headers().contains_key(SIGNATURE_INPUT_HEADER)
+        || req.headers().contains_key(SIGNATURE_HEADER)
 }
 
 /// Claim the authenticated service, key and nonce across deliveries.
 pub(super) async fn verify_nonce_freshness(
-    req: &Request,
+    parsed: &sdk_sig::SignatureInput,
     nonce_store: Option<&Arc<NonceStore>>,
     origin_id: &DidCoreId,
     request_id: &str,
@@ -286,10 +274,6 @@ pub(super) async fn verify_nonce_freshness(
             message: "replay protection is not configured".to_owned(),
         });
     };
-    let input = req
-        .header::<String>(SIGNATURE_INPUT_HEADER)
-        .ok_or_else(|| map_signature_input_error(SignatureError::MalformedSignatureInput))?;
-    let parsed = sdk_sig::parse_signature_input(&input).map_err(map_signature_input_error)?;
     let mut hasher = Sha256::new();
     for field in [
         origin_id.as_str(),

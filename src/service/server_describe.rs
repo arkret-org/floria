@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use arkret_wire::{
     Did, DidCoreId, OperationBindingPair, ProfileId, ServiceKind, ServiceOperationId,
-    operation_bundle_descriptor,
 };
 use salvo::http::StatusCode;
 use salvo::prelude::*;
@@ -271,16 +270,13 @@ fn registration_handoff_bundle_if_ready(
     if !resources_ready {
         return None;
     }
-    let bundle = operation_bundle_descriptor(REGISTRATION_HANDOFF_BUNDLE_ID)?;
-    if bundle.service_kind != ServiceKind::PushGateway
-        || !bundle
-            .members
-            .iter()
-            .all(|member| installed_handler_bindings.contains(member))
-    {
-        return None;
+    let mut registry = arkret_server::MountedOperationRegistry::default();
+    for &binding in installed_handler_bindings {
+        registry.register(binding).ok()?;
     }
-    Some(bundle.operation_bundle_id)
+    registry
+        .provides_bundle(ServiceKind::PushGateway, REGISTRATION_HANDOFF_BUNDLE_ID)
+        .then_some(REGISTRATION_HANDOFF_BUNDLE_ID)
 }
 
 /// Profiles the gateway actually supports and gates on, in claim order.

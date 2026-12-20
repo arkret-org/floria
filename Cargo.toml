@@ -88,7 +88,7 @@ arkret-egress-reqwest = { workspace = true, features = ["tls-rustls"] }
 arkret-models-discovery = { workspace = true, default-features = false }
 arkret-models-identity = { workspace = true, default-features = false }
 arkret-push = { workspace = true, default-features = false }
-arkret-server.workspace = true
+arkret-server = { workspace = true, features = ["salvo"] }
 arkret-retry.workspace = true
 arkret-signatures = { workspace = true, default-features = false }
 arkret-wire = { workspace = true, default-features = false }

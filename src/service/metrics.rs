@@ -26,27 +26,7 @@ pub(crate) fn record_delivery(
     app_metrics::notify_delivery_by_scope(provider, scope_kind);
 }
 
-pub(super) fn render_problem(
-    res: &mut Response,
-    status: StatusCode,
-    envelope: arkret_wire::Problem,
-) {
-    let problem = envelope.with_status(status.as_u16());
-    let mut output = salvo::http::Problem::new(status)
-        .kind(problem.problem_type)
-        .title(problem.title)
-        .detail(problem.detail)
-        .with_extensions(
-            problem
-                .extensions
-                .into_iter()
-                .collect::<serde_json::Map<_, _>>(),
-        );
-    if let Some(instance) = problem.instance {
-        output = output.instance(instance);
-    }
-    res.render(output);
-}
+pub(super) use arkret_server::salvo::render_problem;
 
 pub(super) fn finish_error(
     res: &mut Response,

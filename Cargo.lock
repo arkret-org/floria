@@ -275,10 +275,12 @@ name = "arkret-server"
 version = "0.3.0"
 dependencies = [
  "arkret-canonical",
- "arkret-signatures",
  "arkret-wire",
+ "getrandom 0.4.3",
+ "salvo_core",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
