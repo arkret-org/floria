@@ -14,7 +14,7 @@ async fn notify_supports_header_idempotency_key_replay() {
 
     for _ in 0..2 {
         let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-            .add_header("idempotency-key", "notify-123", true)
+            .idempotency_key("notify-123")
             .json(&request_body)
             .send(&service)
             .await;
@@ -31,14 +31,14 @@ async fn notify_duplicate_idempotency_key_with_different_body_returns_conflict()
     let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
 
     let first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("idempotency-key", "notify-123", true)
+        .idempotency_key("notify-123")
         .json(&payload(vec![device("com.example.app", "one")]))
         .send(&service)
         .await;
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("idempotency-key", "notify-123", true)
+        .idempotency_key("notify-123")
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -62,7 +62,7 @@ async fn notify_rejects_idempotency_key_in_body() {
         with_idempotency_key(payload(vec![device("com.example.app", "one")]), "body-key");
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("idempotency-key", "header-key", true)
+        .idempotency_key("header-key")
         .json(&request_body)
         .send(&service)
         .await;
@@ -134,8 +134,7 @@ async fn canonical_replay_preserves_array_order() {
 
     for (request_body, status) in [(first, StatusCode::OK), (second, StatusCode::CONFLICT)] {
         let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-            .add_header("content-type", "application/json", true)
-            .text(request_body)
+            .json(&serde_json::from_str(request_body).unwrap())
             .send(&service)
             .await;
         assert_eq!(response.status_code.unwrap(), status);

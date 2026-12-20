@@ -42,23 +42,13 @@ async fn notify_rate_limit_returns_conserved_outcome_with_retry_after() {
     );
 
     let first = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
         .json(&payload(vec![device("com.example.app", "one")]))
         .send(&service)
         .await;
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
+        .idempotency_key("second")
         .json(&payload(vec![
             device("com.example.app", "two"),
             device("com.example.app", "three"),
@@ -90,7 +80,7 @@ async fn notify_rate_limit_can_apply_per_app_id() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
+        .idempotency_key("second")
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -119,7 +109,7 @@ async fn notify_rate_limit_can_apply_per_provider() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
+        .idempotency_key("second")
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -148,7 +138,7 @@ async fn notify_rate_limit_can_apply_per_push_key_hash() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
+        .idempotency_key("second")
         .json(&payload(vec![device("com.example.app", "same-push-key")]))
         .send(&service)
         .await;
@@ -177,7 +167,7 @@ async fn notify_rate_limit_can_apply_per_endpoint() {
     assert_eq!(first.status_code.unwrap(), StatusCode::OK);
 
     let mut second = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
+        .idempotency_key("second")
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service)
         .await;
@@ -199,12 +189,7 @@ async fn dedup_replay_bypasses_rate_limit() {
 
     for _ in 0..2 {
         let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-            .add_header(
-                SOURCE_SERVICE_ID_HEADER,
-                "ak:did_core:web:sync.example.com",
-                true,
-            )
-            .add_header("idempotency-key", "notify-123", true)
+            .idempotency_key("notify-123")
             .json(&request_body)
             .send(&service)
             .await;

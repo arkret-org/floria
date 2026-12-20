@@ -2,16 +2,16 @@ use std::sync::Arc;
 
 use arkret_signatures::generated::http_signature_contract::HttpSignatureScenario;
 use arkret_signatures::http_signature::{
-    self as sdk_sig, ContentDigest, HttpMessageVerificationError, SignatureError,
-    SignaturePolicyError, SignatureVerificationPolicy,
+    self as sdk_sig, HttpMessageVerificationError, SignatureError, SignaturePolicyError,
+    SignatureVerificationPolicy,
 };
 use arkret_wire::DidCoreId;
 use salvo::http::StatusCode;
 use salvo::prelude::Request;
 use sha2::{Digest, Sha256};
 
+use super::AuthFailure;
 use super::helpers::{authority, target_uri, unix_now_secs};
-use super::{AuthFailure, CONTENT_DIGEST_HEADER, SIGNATURE_HEADER, SIGNATURE_INPUT_HEADER};
 use crate::config::NotifyServicePrincipalConfig;
 use crate::nonce_store::{NonceCheck, NonceStore};
 
@@ -118,42 +118,6 @@ pub(super) fn verify_message_signature(
     Ok(verified.signature_input)
 }
 
-/// Re-verify the RFC 9530 `Content-Digest` against the raw body and
-/// return the parsed wire value on success. Routed through SDK's
-/// [`ContentDigest`] so the parser semantics live in one place.
-pub(super) fn verified_content_digest(req: &Request, body: &[u8]) -> Result<String, AuthFailure> {
-    let value = req
-        .header::<String>(CONTENT_DIGEST_HEADER)
-        .ok_or_else(|| AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-            message: "missing Content-Digest header".to_owned(),
-        })?;
-    let parsed = ContentDigest::parse(value.trim()).map_err(|err| match err {
-        SignatureError::MalformedContentDigest => AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-            message: "Content-Digest must use the sole Arkret v1 sha-256 token".to_owned(),
-        },
-        _ => AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-            message: "Content-Digest header is invalid".to_owned(),
-        },
-    })?;
-    sdk_sig::verify_content_digest(&parsed, body).map_err(|_| AuthFailure {
-        status: StatusCode::UNAUTHORIZED,
-        code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-        message: "Content-Digest does not match request body".to_owned(),
-    })?;
-    arkret_wire::canonical::validate_canonical_bytes(body).map_err(|error| AuthFailure {
-        status: StatusCode::UNAUTHORIZED,
-        code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-        message: format!("signed request body is not canonical JSON: {error}"),
-    })?;
-    Ok(parsed.wire_value)
-}
-
 fn map_signature_input_error(err: SignatureError) -> AuthFailure {
     let code = match &err {
         SignatureError::MissingSignatureInputParameter("nonce")
@@ -248,11 +212,6 @@ fn map_http_message_error(err: HttpMessageVerificationError) -> AuthFailure {
         code,
         message,
     }
-}
-
-pub(super) fn has_signature_headers(req: &Request) -> bool {
-    req.headers().contains_key(SIGNATURE_INPUT_HEADER)
-        || req.headers().contains_key(SIGNATURE_HEADER)
 }
 
 /// Claim the authenticated service, key and nonce across deliveries.

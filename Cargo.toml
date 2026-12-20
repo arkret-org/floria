@@ -40,7 +40,7 @@ async-trait = "0.1.92"
 base64 = "0.23.1"
 blake2 = "0.11.0"
 chacha20poly1305 = "0.11"
-jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "js"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
 ed25519-dalek = "3.0.0"
 globset = "0.4.20"
 hex = "0.4.3"
@@ -54,7 +54,8 @@ opentelemetry = { version = "0.32.0", default-features = false }
 opentelemetry-otlp = { version = "0.32.0", default-features = false }
 opentelemetry_sdk = { version = "0.32.1", default-features = false }
 p256 = "0.14.0"
-postgres = "0.19.14"
+deadpool = { version = "0.13.1", default-features = false, features = ["managed"] }
+tokio-postgres = "0.7"
 prometheus = "0.14.0"
 proptest = { version = "1", default-features = false }
 r2d2 = "0.8.10"
@@ -113,7 +114,7 @@ opentelemetry = { workspace = true, default-features = false, features = ["trace
 opentelemetry-otlp = { workspace = true, default-features = false, features = ["trace", "grpc-tonic"] }
 opentelemetry_sdk = { workspace = true, default-features = false, features = ["trace", "rt-tokio"] }
 p256 = { workspace = true, features = ["ecdh"] }
-postgres.workspace = true
+deadpool.workspace = true
 prometheus.workspace = true
 r2d2.workspace = true
 rand.workspace = true
@@ -132,7 +133,7 @@ subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-postgres-rustls.workspace = true
-tokio-postgres = "0.7"
+tokio-postgres.workspace = true
 tracing.workspace = true
 tracing-opentelemetry = { workspace = true, default-features = false, features = ["tracing-log"] }
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "json", "registry"] }

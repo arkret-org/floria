@@ -123,22 +123,49 @@ pub async fn resolve_registration(
     target: &arkret_wire::PushTargetId,
     device: &arkret_wire::DeviceId,
 ) -> anyhow::Result<Option<arkret_push::PushRegistrationRecord>> {
+    Ok(resolve_registrations(
+        registrations,
+        registration_handoff,
+        public_base_url,
+        source,
+        target,
+        std::slice::from_ref(device),
+    )
+    .await?
+    .pop()
+    .flatten())
+}
+
+pub(crate) async fn resolve_registrations(
+    registrations: &registrations::RegistrationDirectory,
+    registration_handoff: Option<&registration_handoff::RegistrationHandoffStore>,
+    public_base_url: &str,
+    source: &arkret_wire::DidCoreId,
+    target: &arkret_wire::PushTargetId,
+    devices: &[arkret_wire::DeviceId],
+) -> anyhow::Result<Vec<Option<arkret_push::PushRegistrationRecord>>> {
     let handed_off = match registration_handoff {
         Some(store) => {
             store
-                .resolve(source, target, device, public_base_url)
+                .resolve_many(source, target, devices, public_base_url)
                 .await?
         }
-        None => None,
+        None => vec![None; devices.len()],
     };
     let shared = registrations
-        .resolve(source, target, device, public_base_url)
+        .resolve_many(source, target, devices, public_base_url)
         .await?;
-    match (handed_off, shared) {
-        (Some(_), Some(_)) => {
-            anyhow::bail!("registration exists in both public handoff and shared authority stores")
-        }
-        (Some(registration), None) | (None, Some(registration)) => Ok(Some(registration)),
-        (None, None) => Ok(None),
-    }
+    handed_off
+        .into_iter()
+        .zip(shared)
+        .map(|pair| match pair {
+            (Some(_), Some(_)) => {
+                anyhow::bail!(
+                    "registration exists in both public handoff and shared authority stores"
+                )
+            }
+            (Some(registration), None) | (None, Some(registration)) => Ok(Some(registration)),
+            (None, None) => Ok(None),
+        })
+        .collect()
 }

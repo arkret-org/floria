@@ -171,6 +171,10 @@ impl VivoPushkin {
         if let Some(token) = self.token_cache.valid_token().await {
             return Ok(token);
         }
+        let _refresh = self.token_cache.begin_refresh().await;
+        if let Some(token) = self.token_cache.valid_token().await {
+            return Ok(token);
+        }
 
         self.fetch_access_token().await
     }
@@ -353,11 +357,11 @@ impl VivoPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         allow_visible_notification: bool,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let token = self.access_token().await?;
         let body = self.build_request_body(notification, device, allow_visible_notification)?;
         if body.is_empty() {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         }
 
         let mut headers = HeaderMap::new();
@@ -407,7 +411,7 @@ impl VivoPushkin {
         retry_after: Option<Duration>,
         body: &str,
         device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         match status.as_u16() {
             429 => Err(DispatchError::temporary(
                 vivo_error_message(body, status),
@@ -418,9 +422,11 @@ impl VivoPushkin {
                 retry_after,
             )),
             200..=299 => match serde_json::from_str::<VivoSendResponse>(body) {
-                Ok(response) if response.result == 0 => Ok(vec![]),
+                Ok(response) if response.result == 0 => {
+                    Ok(crate::pushkin::DispatchOutcome::Accepted)
+                }
                 Ok(response) if response.is_invalid_registration(device) => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                    Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
                 }
                 Ok(response) => Err(DispatchError::remote(format!(
                     "vivo Push rejected request: {} {}",
@@ -432,7 +438,7 @@ impl VivoPushkin {
                 )),
             },
             _ if looks_like_invalid_registration(body) => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
             }
             _ => Err(DispatchError::remote(vivo_error_message(body, status))),
         }
@@ -454,7 +460,7 @@ impl Pushkin for VivoPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         if let Some(rejected) = oem_family::empty_push_key_rejection(VIVO_DISPLAY, "regId", device)
@@ -765,6 +771,6 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(result, vec!["regid".to_owned()]);
+        assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
     }
 }

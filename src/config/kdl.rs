@@ -6,79 +6,66 @@ use serde_json::{Map, Value};
 
 pub(super) fn parse_kdl_to_json(body: &str) -> Result<Value> {
     let doc: KdlDocument = body.parse().map_err(|e: kdl::KdlError| anyhow!("{e}"))?;
-    Ok(kdl_document_to_json(&doc))
+    kdl_document_to_json(&doc)
 }
 
-fn kdl_document_to_json(doc: &KdlDocument) -> Value {
+fn kdl_document_to_json(doc: &KdlDocument) -> Result<Value> {
     let mut map = Map::new();
     for node in doc.nodes() {
-        let name = node.name().value().to_string();
-        let value = kdl_node_to_json_value(node);
-        map.insert(name, value);
+        let name = node.name().value();
+        if name == "-" || map.contains_key(name) {
+            anyhow::bail!("invalid or duplicate KDL object key {name}");
+        }
+        map.insert(name.to_string(), kdl_node_to_json_value(node)?);
     }
-    Value::Object(map)
+    Ok(Value::Object(map))
 }
 
-fn kdl_node_to_json_value(node: &KdlNode) -> Value {
-    let positional: Vec<_> = node
-        .entries()
-        .iter()
-        .filter(|e| e.name().is_none())
-        .collect();
-
-    match node.children() {
-        // All children named `-` → array (KDL array convention).
-        Some(children)
-            if !children.nodes().is_empty()
-                && children.nodes().iter().all(|n| n.name().value() == "-") =>
+fn kdl_node_to_json_value(node: &KdlNode) -> Result<Value> {
+    let entries = node.entries();
+    if node.ty().is_some()
+        || entries
+            .iter()
+            .any(|e| e.name().is_some() || e.ty().is_some())
+    {
+        anyhow::bail!("unexpected property or type annotation on {}", node.name());
+    }
+    if let Some(children) = node.children() {
+        if !entries.is_empty() {
+            anyhow::bail!("{} mixes arguments and children", node.name());
+        }
+        if !children.nodes().is_empty() && children.nodes().iter().all(|n| n.name().value() == "-")
         {
-            Value::Array(
-                children
-                    .nodes()
-                    .iter()
-                    .map(kdl_node_to_json_value)
-                    .collect(),
-            )
-        }
-        // Children block → object.
-        Some(children) => {
-            let mut obj = Map::new();
-            for child in children.nodes() {
-                obj.insert(
-                    child.name().value().to_string(),
-                    kdl_node_to_json_value(child),
-                );
-            }
-            Value::Object(obj)
-        }
-        // Single positional argument → scalar.
-        None if positional.len() == 1 => kdl_scalar_to_json(positional[0].value()),
-        // Multiple positional arguments → array.
-        None if positional.len() > 1 => Value::Array(
-            positional
+            return children
+                .nodes()
                 .iter()
-                .map(|e| kdl_scalar_to_json(e.value()))
-                .collect(),
-        ),
-        // No arguments, no children → null.
-        None => Value::Null,
+                .map(kdl_node_to_json_value)
+                .collect::<Result<_>>()
+                .map(Value::Array);
+        }
+        return kdl_document_to_json(children);
+    }
+    match entries {
+        [] => Ok(Value::Null),
+        [entry] => kdl_scalar_to_json(entry.value()),
+        values => values
+            .iter()
+            .map(|entry| kdl_scalar_to_json(entry.value()))
+            .collect::<Result<_>>()
+            .map(Value::Array),
     }
 }
 
-fn kdl_scalar_to_json(value: &KdlValue) -> Value {
-    match value {
+fn kdl_scalar_to_json(value: &KdlValue) -> Result<Value> {
+    Ok(match value {
         KdlValue::String(s) => Value::String(s.clone()),
-        KdlValue::Integer(n) => {
-            if let Ok(n) = i64::try_from(*n) {
-                Value::Number(n.into())
-            } else {
-                Value::Null
-            }
-        }
-        KdlValue::Float(f) => serde_json::Number::from_f64(*f)
-            .map(Value::Number)
-            .unwrap_or(Value::Null),
+        KdlValue::Integer(n) => Value::Number(
+            serde_json::Number::from_i128(*n).ok_or_else(|| anyhow!("integer is out of range"))?,
+        ),
+        KdlValue::Float(f) => Value::Number(
+            serde_json::Number::from_f64(*f).ok_or_else(|| anyhow!("expected finite number"))?,
+        ),
         KdlValue::Bool(b) => Value::Bool(*b),
         KdlValue::Null => Value::Null,
-    }
+    })
 }

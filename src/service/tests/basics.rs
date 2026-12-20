@@ -260,35 +260,6 @@ async fn describe_does_not_advertise_media_token_self_issue() {
 }
 
 #[tokio::test]
-async fn describe_omits_bearer_mode_when_production_disables_bearer_fallback() {
-    let mut auth = production_notify_auth_config();
-    auth.service_principals
-        .get_mut("ak:did_core:web:sync.example.com")
-        .unwrap()
-        .bearer_token_hashes = vec![crate::auth::bearer_token_sha256_hex("fallback-token")];
-    let service = test_service_with_auth(
-        vec![(
-            "com.example.app",
-            Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
-        )],
-        auth,
-    );
-
-    let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
-        .send(&service)
-        .await;
-    assert_eq!(response.status_code.unwrap(), StatusCode::OK);
-    let body = response.take_json::<Value>().await.unwrap();
-    let modes = body["limits"]["x_floria_auth_modes"]
-        .as_array()
-        .expect("x_floria_auth_modes array");
-
-    assert!(!modes.contains(&json!("bearer")));
-    assert!(modes.contains(&json!("http-message-signature")));
-    assert!(modes.contains(&json!("service-id")));
-}
-
-#[tokio::test]
 async fn gateway_describe_lives_at_root_meta_position() {
     // The gateway profile advertisement lives only at the root meta
     // position GET /_arkret/describe (openapi: "advertisement lives at

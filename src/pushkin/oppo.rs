@@ -153,6 +153,10 @@ impl OppoPushkin {
         if let Some(token) = self.token_cache.valid_token().await {
             return Ok(token);
         }
+        let _refresh = self.token_cache.begin_refresh().await;
+        if let Some(token) = self.token_cache.valid_token().await {
+            return Ok(token);
+        }
 
         self.fetch_access_token().await
     }
@@ -285,7 +289,7 @@ impl OppoPushkin {
         &self,
         device: &PushRegistrationRecord,
         payload: AndroidNotificationPayload,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let token = self.access_token().await?;
         let body = self.build_request_body(device, payload);
 
@@ -322,12 +326,7 @@ impl OppoPushkin {
             ));
         }
 
-        self.handle_response(
-            response.status,
-            response.retry_after,
-            &response.body,
-            device,
-        )
+        self.handle_response(response.status, response.retry_after, &response.body)
     }
 
     fn handle_response(
@@ -335,8 +334,7 @@ impl OppoPushkin {
         status: StatusCode,
         retry_after: Option<Duration>,
         body: &str,
-        device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         match status.as_u16() {
             429 => Err(DispatchError::temporary(
                 oppo_error_message(self.vendor_name(), body, status),
@@ -347,9 +345,11 @@ impl OppoPushkin {
                 retry_after,
             )),
             200..=299 => match serde_json::from_str::<OppoSendResponse>(body) {
-                Ok(response) if response.is_success() => Ok(vec![]),
+                Ok(response) if response.is_success() => {
+                    Ok(crate::pushkin::DispatchOutcome::Accepted)
+                }
                 Ok(response) if response.is_invalid_target() => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                    Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
                 }
                 Ok(response) => Err(DispatchError::remote(format!(
                     "{} rejected request: {}",
@@ -362,7 +362,7 @@ impl OppoPushkin {
                 )),
             },
             _ if looks_like_invalid_target(body) => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
             }
             _ => Err(DispatchError::remote(oppo_error_message(
                 self.vendor_name(),
@@ -388,7 +388,7 @@ impl Pushkin for OppoPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         if let Some(rejected) =
@@ -403,7 +403,7 @@ impl Pushkin for OppoPushkin {
             context.allow_plaintext_metadata && device.visible_notification_opt_in(),
             self.config.send_badge_counts,
         ) else {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
         oem_family::dispatch_with_retries(
@@ -598,11 +598,10 @@ mod tests {
     #[test]
     fn ambiguous_acknowledgement_is_retryable() {
         let adapter = pushkin(OppoVendor::Oppo);
-        let device = device();
         let delay = std::time::Duration::from_secs(7);
         for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
             let error = adapter
-                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .handle_response(StatusCode::OK, Some(delay), body)
                 .unwrap_err();
             assert!(error.is_temporary());
             assert_eq!(error.retry_after(), Some(delay));
@@ -616,11 +615,10 @@ mod tests {
                 StatusCode::OK,
                 None,
                 r#"{"code":1,"message":"target_value invalid"}"#,
-                &device(),
             )
             .unwrap();
 
-        assert_eq!(result, vec!["target-value".to_owned()]);
+        assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
     }
 
     #[test]

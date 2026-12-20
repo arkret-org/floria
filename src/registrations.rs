@@ -52,32 +52,47 @@ impl RegistrationDirectory {
         device: &DeviceId,
         gateway: &str,
     ) -> Result<Option<PushRegistrationRecord>> {
+        Ok(self
+            .resolve_many(source, target, std::slice::from_ref(device), gateway)
+            .await?
+            .pop()
+            .flatten())
+    }
+
+    pub(crate) async fn resolve_many(
+        &self,
+        source: &DidCoreId,
+        target: &PushTargetId,
+        devices: &[DeviceId],
+        gateway: &str,
+    ) -> Result<Vec<Option<PushRegistrationRecord>>> {
+        let ids: Vec<&str> = devices.iter().map(|id| id.as_str()).collect();
+
         let Some(pool) = self.sources.get(source).cloned() else {
-            return Ok(None);
+            return Ok(vec![None; devices.len()]);
         };
         let source = source.clone();
         let target = target.clone();
-        let device = device.clone();
         let gateway = gateway.to_owned();
-        tokio::task::spawn_blocking(move || pool.with_client(async |client| {
+        pool.acquire().await?.with_client(async |client| {
             // The configured database is inside the Station's trusted deployment
             // boundary. This query never creates or repairs registrations.
             let transaction = client.build_transaction().read_only(true).start().await?;
-            let rows = transaction.query("SELECT payload::text FROM public.push_devices WHERE payload->'account_id'->>'station_id' = $1 AND device_id = $2 AND push_gateway = $3", &[&source.as_str(), &device.as_str(), &gateway]).await?;
+            let rows = transaction.query("SELECT payload::text,device_id FROM public.push_devices WHERE payload->'account_id'->>'station_id' = $1 AND device_id = ANY($2::text[]) AND push_gateway = $3", &[&source.as_str(), &ids, &gateway]).await?;
             let at = arkret_canonical::Timestamp::now();
-            let mut selected = None;
+            let mut selected = std::collections::BTreeMap::new();
             for row in rows {
                 let registration: PushRegistrationRecord = serde_json::from_str(row.get::<_, &str>(0)).context("invalid durable push registration")?;
                 registration.account_id.validate().context("invalid registration AccountId")?;
-                if registration.account_id.station_id != source || registration.device_id != device || registration.push_gateway != gateway {
+                if registration.account_id.station_id != source || registration.device_id.as_str() != row.get::<_, &str>(1) || registration.push_gateway != gateway {
                     bail!("registration identity columns disagree with authenticated payload");
                 }
                 if !registration.accepts_target(&target, at) { continue; }
-                if selected.replace(registration).is_some() { bail!("ambiguous registration for push target/device"); }
+                if selected.insert(registration.device_id.clone(),registration).is_some() { bail!("ambiguous registration for push target/device"); }
             }
             transaction.commit().await?;
-            Ok(selected)
-        })).await.context("registration lookup task failed")?
+            Ok(devices.iter().map(|id|selected.get(id).cloned()).collect())
+        }).await
     }
 }
 
@@ -139,24 +154,25 @@ mod tests {
                 }
             }))
             .unwrap();
-            test_support::database(|| {
-                pool.with_client(async |client| {
-                client.execute(
-"INSERT INTO public.push_devices(id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) ON CONFLICT(id) DO UPDATE SET push_key=EXCLUDED.push_key,payload=EXCLUDED.payload",
-&[
-&record.registration_id.as_str(),
-&record.account_id.principal_id.as_str(),
-&record.device_id.as_str(),
-&record.push_gateway,
-&record.push_key.as_str(),
-&record.app_id,
-&payload,
-&authorization
-],
-).await?;
-                Ok(())
-            })
-.unwrap()
+            test_support::database(async || {
+                pool.acquire().await.unwrap().with_client(async |client| {
+                    client.execute(
+                        "INSERT INTO public.push_devices(id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization) \
+                         VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) \
+                         ON CONFLICT(id) DO UPDATE SET push_key=EXCLUDED.push_key,payload=EXCLUDED.payload",
+                        &[
+                            &record.registration_id.as_str(),
+                            &record.account_id.principal_id.as_str(),
+                            &record.device_id.as_str(),
+                            &record.push_gateway,
+                            &record.push_key.as_str(),
+                            &record.app_id,
+                            &payload,
+                            &authorization,
+                        ],
+                    ).await?;
+                    Ok(())
+                }).await.unwrap()
             });
         };
         save(&record);
@@ -211,14 +227,14 @@ mod tests {
         );
         // A zero-length key violates the registered wire bound. Notify
         // carries no replacement token and cannot repair this registration.
-        test_support::database(|| {
-            pool.with_client(async |client| {
+        test_support::database(async || {
+            pool.acquire().await.unwrap().with_client(async |client| {
                 client.execute(
                     "UPDATE public.push_devices SET payload=jsonb_set(payload,'{push_key}','\"\"'::jsonb) WHERE id=$1",
                     &[&record.registration_id.as_str()],
                 ).await?;
                 Ok(())
-            }).unwrap()
+            }).await.unwrap()
         });
         assert!(
             directory
@@ -262,17 +278,21 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        test_support::database(|| {
-            pool.with_client(async |client| {
-                client
-                    .execute(
-                        "DELETE FROM public.push_devices WHERE id=$1",
-                        &[&record.registration_id.as_str()],
-                    )
-                    .await?;
-                Ok(())
-            })
-            .unwrap()
+        test_support::database(async || {
+            pool.acquire()
+                .await
+                .unwrap()
+                .with_client(async |client| {
+                    client
+                        .execute(
+                            "DELETE FROM public.push_devices WHERE id=$1",
+                            &[&record.registration_id.as_str()],
+                        )
+                        .await?;
+                    Ok(())
+                })
+                .await
+                .unwrap()
         });
         assert!(
             directory
@@ -292,9 +312,20 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    /// Synchronous postgres owns a runtime; fixtures must execute outside Tokio.
-    pub(crate) fn database<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-        std::thread::scope(|scope| scope.spawn(work).join().expect("database fixture panicked"))
+    /// Bridge synchronous fixture builders to the asynchronous storage contract.
+    pub(crate) fn database<T: Send>(work: impl AsyncFnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap()
+                        .block_on(work())
+                })
+                .join()
+                .expect("database fixture panicked")
+        })
     }
 
     pub(crate) const SOURCE: &str = "ak:did_core:web:sync.example.com";
@@ -344,25 +375,26 @@ pub(crate) mod test_support {
         }))
         .unwrap();
         let payload = serde_json::to_string(&record).unwrap();
-        database(|| {
+        database(async || {
             PostgresPool::new(&database_url(), "push fixture registration").unwrap()
-.with_client(async |client| {
-            client.execute(
-"INSERT INTO public.push_devices(id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) ON CONFLICT(id) DO UPDATE SET actor_id=EXCLUDED.actor_id,device_id=EXCLUDED.device_id,push_gateway=EXCLUDED.push_gateway,push_key=EXCLUDED.push_key,app_id=EXCLUDED.app_id,payload=EXCLUDED.payload",
-&[
-&record.registration_id.as_str(),
-&record.account_id.principal_id.as_str(),
-&record.device_id.as_str(),
-&record.push_gateway,
-&record.push_key.as_str(),
-&record.app_id,
-&payload,
-&authorization
-],
-).await?;
-            Ok(())
-        })
-.unwrap()
+                .acquire().await.unwrap().with_client(async |client| {
+                    client.execute(
+                        "INSERT INTO public.push_devices(id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization) \
+                         VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) \
+                         ON CONFLICT(id) DO UPDATE SET actor_id=EXCLUDED.actor_id,device_id=EXCLUDED.device_id,push_gateway=EXCLUDED.push_gateway,push_key=EXCLUDED.push_key,app_id=EXCLUDED.app_id,payload=EXCLUDED.payload",
+                        &[
+                            &record.registration_id.as_str(),
+                            &record.account_id.principal_id.as_str(),
+                            &record.device_id.as_str(),
+                            &record.push_gateway,
+                            &record.push_key.as_str(),
+                            &record.app_id,
+                            &payload,
+                            &authorization,
+                        ],
+                    ).await?;
+                    Ok(())
+                }).await.unwrap()
         });
         serde_json::json!({"device_id":device_id})
     }

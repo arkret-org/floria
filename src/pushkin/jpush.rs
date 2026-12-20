@@ -298,7 +298,7 @@ impl JpushPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         payload: AndroidNotificationPayload,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let body = self.build_request_body(notification, device, payload);
 
         let mut headers = HeaderMap::new();
@@ -320,12 +320,7 @@ impl JpushPushkin {
             )
             .await?;
 
-        self.handle_response(
-            response.status,
-            response.retry_after,
-            &response.body,
-            device,
-        )
+        self.handle_response(response.status, response.retry_after, &response.body)
     }
 
     fn handle_response(
@@ -333,10 +328,9 @@ impl JpushPushkin {
         status: StatusCode,
         retry_after: Option<Duration>,
         body: &str,
-        device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         match status.as_u16() {
-            200..=299 => Ok(vec![]),
+            200..=299 => Ok(crate::pushkin::DispatchOutcome::Accepted),
             429 => Err(DispatchError::temporary(
                 jpush_error_message(body, status),
                 retry_after.or(Some(Duration::from_secs(JPUSH_RETRY_DELAY_BASE_SECS))),
@@ -346,7 +340,7 @@ impl JpushPushkin {
                 retry_after,
             )),
             400 if body.contains("registration_id") && body.contains("invalid") => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
             }
             _ => Err(DispatchError::remote(jpush_error_message(body, status))),
         }
@@ -368,7 +362,7 @@ impl Pushkin for JpushPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         if let Some(rejected) =
@@ -383,7 +377,7 @@ impl Pushkin for JpushPushkin {
             context.allow_plaintext_metadata && device.visible_notification_opt_in(),
             self.config.send_badge_counts,
         ) else {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
         // Channels with stricter rate limits (huawei, xiaomi)
@@ -408,8 +402,8 @@ impl Pushkin for JpushPushkin {
                 async move {
                     let result = self.send_once(notification, device, payload).await;
                     let outcome = match &result {
-                        Ok(rejected) if rejected.is_empty() => "accepted",
-                        Ok(_) => "partial",
+                        Ok(crate::pushkin::DispatchOutcome::Accepted) => "accepted",
+                        Ok(crate::pushkin::DispatchOutcome::InvalidRegistration) => "rejected",
                         Err(error) if error.is_temporary() => "retryable",
                         Err(error) if error.is_remote() => "remote_error",
                         Err(_) => "internal_error",
@@ -624,11 +618,10 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 None,
                 r#"{"error":{"code":1008,"message":"invalid registration_id"}}"#,
-                &device(),
             )
             .unwrap();
 
-        assert_eq!(result, vec!["regid".to_owned()]);
+        assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
     }
 
     #[test]

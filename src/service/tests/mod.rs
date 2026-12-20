@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use super::*;
 use crate::config::{NotifyAuthConfig, NotifyRateLimitConfig};
 use crate::error::DispatchError;
-use crate::models::{DeviceExt, NotificationContext, RejectedDevice};
+use crate::models::{NotificationContext, RejectedDevice};
 use crate::pushkin::{AppMatcher, ConcurrencyGate, Pushkin, PushkinRegistry};
 use crate::rate_limit::NotifyRateLimiter;
 use crate::test_fixtures::test_gateway_service_resolution;
@@ -77,9 +77,9 @@ impl Pushkin for TestPushkin {
     async fn dispatch_notification(
         &self,
         _notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        _device: &PushRegistrationRecord,
         _context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let _permit = self
             .gate
@@ -88,8 +88,8 @@ impl Pushkin for TestPushkin {
             .transpose()?;
 
         match self.behavior {
-            TestBehavior::Accept => Ok(vec![]),
-            TestBehavior::Reject => Ok(vec![device.push_key().unwrap_or_default().to_owned()]),
+            TestBehavior::Accept => Ok(crate::pushkin::DispatchOutcome::Accepted),
+            TestBehavior::Reject => Ok(crate::pushkin::DispatchOutcome::InvalidRegistration),
             TestBehavior::RemoteError => Err(DispatchError::remote("synthetic remote failure")),
             TestBehavior::TemporaryError => Err(DispatchError::temporary(
                 "synthetic temporary failure",
@@ -100,7 +100,7 @@ impl Pushkin for TestPushkin {
             }
             TestBehavior::SlowAccept => {
                 sleep(Duration::from_millis(100)).await;
-                Ok(vec![])
+                Ok(crate::pushkin::DispatchOutcome::Accepted)
             }
         }
     }
@@ -114,6 +114,9 @@ pub(super) fn test_service(pushkins: Vec<(&str, Arc<dyn Pushkin>)>) -> Service {
             .collect::<HashMap<_, _>>(),
     );
     let mut state = AppState::new(Arc::new(registry));
+    state.notify_nonce_store = Some(Arc::new(crate::nonce_store::NonceStore::memory(
+        std::time::Duration::from_secs(300),
+    )));
     state.notify_auth = notify_auth_config();
     state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
         Default::default(),
@@ -134,6 +137,9 @@ pub(super) fn test_service_with_rate_limits(
     );
     let mut state = AppState::new(Arc::new(registry));
     state.notify_rate_limiter = Some(Arc::new(NotifyRateLimiter::new(notify_rate_limits)));
+    state.notify_nonce_store = Some(Arc::new(crate::nonce_store::NonceStore::memory(
+        std::time::Duration::from_secs(300),
+    )));
     state.notify_auth = notify_auth_config();
     state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
         Default::default(),
@@ -161,6 +167,9 @@ pub(super) fn test_service_with_auth(
         state.public_base_url = "https://push.example.com/".to_owned();
         state.gateway_service_resolution = Some(Arc::new(resolution));
     }
+    state.notify_nonce_store = Some(Arc::new(crate::nonce_store::NonceStore::memory(
+        std::time::Duration::from_secs(300),
+    )));
     state.notify_auth = notify_auth;
     state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
         Default::default(),
@@ -176,17 +185,19 @@ pub(super) fn describe_test_service(pushkins: Vec<(&str, Arc<dyn Pushkin>)>) -> 
 }
 
 pub(super) fn notify_auth_config() -> NotifyAuthConfig {
-    let mut config = NotifyAuthConfig::default();
-    config.bearer_tokens = vec!["secret-token".to_owned()];
-    config.trusted_service_ids = vec!["ak:did_core:web:sync.example.com".to_owned()];
-    config.plaintext_metadata_service_ids = vec!["ak:did_core:web:sync.example.com".to_owned()];
-    config.gateway_service_did = Some("did:web:push.example.com".to_owned());
+    let mut config = restricted_notify_auth_config();
+    config
+        .service_principals
+        .values_mut()
+        .next()
+        .unwrap()
+        .allow_plaintext_metadata = true;
     config
 }
 
 pub(super) fn restricted_notify_auth_config() -> NotifyAuthConfig {
-    let mut config = notify_auth_config();
-    config.plaintext_metadata_service_ids.clear();
+    let mut config = production_notify_auth_config();
+    config.production_mode = false;
     config
 }
 
@@ -198,7 +209,11 @@ pub(super) fn production_notify_auth_config() -> NotifyAuthConfig {
     config.production_mode = true;
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some("deadbeef".repeat(8));
+    principal.signature_public_key_hex = Some(hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+            .verifying_key()
+            .as_bytes(),
+    ));
     principal.service_kind = Some("station".to_owned());
     config
         .service_principals
@@ -347,18 +362,6 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
     assert!(!encoded.contains("delivery_receipts"));
 }
 
-pub(super) fn authenticated_notify_request(url: &str) -> salvo::test::RequestBuilder {
-    salvo::test::TestClient::post(url)
-        .bearer_auth("secret-token")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            "Source-Service-ID",
-            crate::registrations::test_support::SOURCE,
-            true,
-        )
-        .add_header(
-            "Destination-Service-ID",
-            "ak:did_core:web:push.example.com",
-            true,
-        )
-}
+#[path = "../../../tests/support/signed_notify.rs"]
+mod signed_notify;
+use signed_notify::authenticated_notify_request;

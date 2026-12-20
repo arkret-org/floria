@@ -75,18 +75,12 @@ http {
     encryption_key_file "./queue.key"
   }
   notify_auth {
-    bearer_tokens "replace-me"
-    // bearer_token_hashes "sha256:<hex-digest>"
-    trusted_service_ids "ak:did_core:web:sync.example.com"
-    plaintext_metadata_service_ids "ak:did_core:web:sync.example.com"
+    // 推送请求必须通过 HTTP 消息签名校验。可附加 mTLS 证书约束，网关端口只允许受信任代理访问。
     gateway_service_did "did:web:push.example.com"
-    // require_message_signatures true
     // production_mode true
     // service_principals {
     //   "ak:did_core:web:sync.example.com" {
     //     allow_plaintext_metadata true
-    //     // bearer_tokens 仅限非生产；production_mode 会拒绝
-    //     bearer_token_hashes "sha256:<hex-digest>"
     //     signature_verification_method "did:web:sync.example.com#push"
     //     signature_public_key_hex "replace-with-ed25519-public-key-hex"
     //     service_endpoint "https://push.example.com/_arkret/edge/push/notify"
@@ -123,20 +117,13 @@ http {
 | `bind_addresses` | string[] | `["127.0.0.1"]` | HTTP 监听地址；每项既可以只写 host/IP，也可以直接写 `host:port` |
 | `port` | u16 | `5000` | HTTP 监听端口 |
 | `public_base_url` | URL | `http://127.0.0.1:5000/` | ServiceDescribe 广告的外部可达 canonical HTTP/JSON base；生产模式必须使用 HTTPS |
-| `notify_auth.bearer_tokens` | string/string[] | — | 非生产 `/notify` 允许的 bearer service token；`production_mode=true` 时会被拒绝 |
-| `notify_auth.bearer_token_hashes` | string/string[] | — | bearer token 的 SHA-256 摘要，可带 `sha256:` 前缀 |
-| `notify_auth.trusted_service_ids` | string/string[] | — | `/notify` 允许调用的 origin service core ID 列表 |
-| `notify_auth.plaintext_metadata_service_ids` | string/string[] | — | 允许发送 `sender_actor_display_name`、`space_name` 等明文元数据的 service core ID 列表 |
 | `notify_auth.gateway_service_did` | string | — | gateway 的可解析 DID；传输 header 使用其 core 投影 |
 | `notify_auth.gateway_service_resolution` | object | — | 完整认证的原生 DID 方法 Service resolution；生产必填，并须匹配 gateway DID 与公开 URL |
-| `notify_auth.require_message_signatures` | bool | `false` | 是否对已配置的 service principal 强制要求 HTTP Message Signature |
-| `notify_auth.production_mode` | bool | `false` | 拒绝匿名 / bearer-only `/notify`，要求配置签名或 mTLS service principal，并拒绝明文 notify bearer token |
-| `notify_auth.signature_max_skew_seconds` | u64 | `300` | 校验签名 `created` / `expires` 时允许的时钟偏差 |
 | `notify_auth.mtls_verified_header` | string | `"x-client-certificate-verified"` | 由入口层注入、表示 mTLS 已校验通过的 header |
 | `notify_auth.mtls_fingerprint_header` | string | `"x-client-certificate-sha256"` | 由入口层注入、携带客户端证书指纹的 header |
 | `notify_auth.mtls_subject_dn_header` | string | `"x-client-certificate-subject"` | 由入口层注入、携带客户端证书 Subject DN 的 header |
 | `notify_auth.mtls_subject_alt_names_header` | string | `"x-client-certificate-san"` | 由入口层注入、携带逗号分隔 SAN 列表的 header |
-| `notify_auth.service_principals` | object | — | 以 origin service core ID 为键的逐服务鉴权配置，支持 bearer 回退、签名公钥、endpoint 绑定、plaintext metadata 权限和可选 mTLS |
+| `notify_auth.service_principals` | object | — | 以 origin service core ID 为键的逐服务鉴权配置，必须配置签名公钥，支持endpoint 绑定、plaintext metadata 权限和可选 mTLS |
 | `registration_handoff` | object | — | 可选公共 Gateway 交接存储；按认证 Station 分区并加密 provider route，URL、两项密钥和 verification method 完整时启用，table 可省略 |
 | `internal_auth.bearer_tokens` | string/string[] | — | `/_floria/internal/*`、`/_floria/admin/push/status/*` 使用的内部/运维 bearer token |
 | `internal_auth.bearer_token_hashes` | string/string[] | — | 内部 bearer token 的 SHA-256 摘要，可带 `sha256:` 前缀；两组内部凭据都为空时内部/运维路由 fail-closed |
@@ -167,12 +154,10 @@ http {
     gateway_service_did "did:web:push.example.com"
     // Add the complete authenticated gateway_service_resolution evidence block.
     production_mode true
-    require_message_signatures true
     service_principals {
       "ak:did_core:web:sync.example.com" {
         service_kind "station"
         allow_plaintext_metadata true
-        bearer_token_hashes "sha256:<rotated-service-secret-sha256>"
         signature_verification_method "did:web:sync.example.com#push"
         signature_public_key_hex "replace-with-ed25519-public-key-hex"
         service_endpoint "https://push.example.com/_arkret/edge/push/notify"
@@ -192,14 +177,7 @@ http {
 }
 ```
 
-生产部署时，应让 `/_arkret/edge/push/notify` 始终处于 service-to-service 鉴权之后，定期轮换 bearer 回退 secret，对命名 service principal 启用 HTTP Message Signature，并结合 `/ready` 健康检查和 PostgreSQL 共享回执支撑多实例部署。
-
-> **生产模式要求（P5）**：生产环境不要配置明文
-> `bearer_tokens`。开启 `production_mode=true` 后，floria 会在配置校验阶段拒绝
-> gateway-wide `notify_auth.bearer_tokens` 和逐 principal 的
-> `service_principals.*.bearer_tokens`。生产调用方必须使用 HTTP Message
-> Signature 或 mTLS；`bearer_token_hashes` 仅作为非生产 bearer 回退材料保留。
-> hash 可以是纯 hex，也可以带 `sha256:` 前缀。
+推送请求必须通过 HTTP 消息签名校验。可附加 mTLS 证书约束，网关端口只允许受信任代理访问。
 
 启用 mTLS 入口时，TLS 终结的反向代理负责用固化的信任根链校验客户端证书，并把上表中的 4 条 `X-Client-Certificate-*` header 转发给 gateway。详见 [docs/zh/reverse-proxy.md](./reverse-proxy.md) 与 `examples/reverse-proxy/` 中的 nginx / Caddy 参考配置。
 

@@ -1,11 +1,10 @@
 use std::str::FromStr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use postgres::config::SslMode;
+use tokio_postgres::config::SslMode;
 
-const DEFAULT_POSTGRES_POOL_SIZE: u32 = 16;
+const DEFAULT_POSTGRES_POOL_SIZE: usize = 16;
 const POSTGRES_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,35 +58,15 @@ pub fn validate_postgres_url(raw: &str, field: &str) -> Result<()> {
     if value.is_empty() {
         bail!("{field} must not be empty");
     }
-    postgres::Config::from_str(value)
+    tokio_postgres::Config::from_str(value)
         .map(|_| ())
         .map_err(|error| anyhow!("{field} must be a valid PostgreSQL connection URL: {error}"))
 }
 
 #[derive(Clone)]
 pub struct PostgresPool {
-    inner: Arc<SharedPostgresPool>,
+    inner: deadpool::managed::Pool<PostgresConnectionManager>,
     target_label: String,
-}
-
-struct SharedPostgresPool {
-    pool: Option<r2d2::Pool<PostgresConnectionManager>>,
-}
-
-impl Drop for SharedPostgresPool {
-    fn drop(&mut self) {
-        let Some(pool) = self.pool.take() else {
-            return;
-        };
-        // postgres::Client closes through its own runtime, including on Drop.
-        // The last application-state owner can disappear on an async worker.
-        // Only the final shared owner transfers cleanup to a runtime-free thread.
-        if tokio::runtime::Handle::try_current().is_ok() {
-            std::thread::spawn(move || drop(pool));
-        } else {
-            drop(pool);
-        }
-    }
 }
 
 impl std::fmt::Debug for PostgresPool {
@@ -102,62 +81,70 @@ impl PostgresPool {
     pub fn new(url: &str, target_label: impl Into<String>) -> Result<Self> {
         let target_label = target_label.into();
         let manager = PostgresConnectionManager::new(url, &target_label)?;
-        let pool = r2d2::Pool::builder()
+        let inner = deadpool::managed::Pool::builder(manager)
             .max_size(DEFAULT_POSTGRES_POOL_SIZE)
-            // Each configured source owns a pool. Open connections on demand
-            // instead of reserving the full capacity for every idle source.
-            .min_idle(Some(0))
-            .connection_timeout(POSTGRES_CONNECTION_TIMEOUT)
-            .build_unchecked(manager);
+            .build()?;
         Ok(Self {
-            inner: Arc::new(SharedPostgresPool { pool: Some(pool) }),
+            inner,
             target_label,
         })
     }
 
-    pub fn with_client<T>(
-        &self,
-        op: impl AsyncFnOnce(&mut tokio_postgres::Client) -> Result<T>,
-    ) -> Result<T> {
-        let mut client = self
-            .inner
-            .pool
-            .as_ref()
-            .expect("pool exists until final drop")
-            .get()
+    pub async fn acquire(&self) -> Result<PostgresLease> {
+        let client = tokio::time::timeout(POSTGRES_CONNECTION_TIMEOUT, self.inner.get())
+            .await
             .with_context(|| {
-                format!("failed to get PostgreSQL connection {}", self.target_label)
-            })?;
-        client.run(op, Duration::from_secs(30))
+                format!(
+                    "PostgreSQL pool acquisition timed out for {}",
+                    self.target_label
+                )
+            })?
+            .map_err(|error| anyhow!("PostgreSQL pool: {error}"))?;
+        Ok(PostgresLease(client))
     }
+}
 
-    /// Retry the complete Serializable transaction within the existing operation deadline.
-    pub fn with_serializable_client<T>(
-        &self,
-        mut op: impl AsyncFnMut(&mut tokio_postgres::Client) -> Result<T>,
+pub struct PostgresLease(deadpool::managed::Object<PostgresConnectionManager>);
+
+impl PostgresLease {
+    pub async fn with_client<'a, T, F: Future<Output = Result<T>> + Send>(
+        &'a mut self,
+        op: impl FnOnce(&'a mut tokio_postgres::Client) -> F + Send,
     ) -> Result<T> {
-        self.with_client(async |client| {
-            let mut retries = 0_u32;
-            loop {
-                let result = op(client).await;
-                let retryable = result.as_ref().err().is_some_and(|error| {
-                    error.chain().any(|cause| {
-                        cause.downcast_ref::<tokio_postgres::Error>().is_some_and(|error| {
+        self.0.run(op, Duration::from_secs(30)).await
+    }
+}
+
+/// Retry the complete Serializable transaction within the existing operation deadline.
+pub(crate) async fn retry_serializable<T, F: Future<Output = Result<T>> + Send>(
+    mut op: impl FnMut() -> F + Send,
+) -> Result<T> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut retries = 0_u32;
+        loop {
+            let result = op().await;
+            let retryable = result.as_ref().err().is_some_and(|error| {
+                error.chain().any(|cause| {
+                    cause
+                        .downcast_ref::<tokio_postgres::Error>()
+                        .is_some_and(|error| {
                             error.code().is_some_and(|code| {
                                 code == &tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE
-                                    || code == &tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED
+                                    || code
+                                        == &tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED
                             })
                         })
-                    })
-                });
-                if !retryable || retries == 4 {
-                    return result;
-                }
-                tokio::time::sleep(Duration::from_millis(2_u64 << retries)).await;
-                retries += 1;
+                })
+            });
+            if !retryable || retries == 4 {
+                return result;
             }
-        })
-    }
+            tokio::time::sleep(Duration::from_millis(2_u64 << retries)).await;
+            retries += 1;
+        }
+    })
+    .await
+    .context("Serializable transaction deadline exceeded")?
 }
 
 #[derive(Clone)]
@@ -209,28 +196,25 @@ fn load_postgres_tls(target_label: &str) -> Result<tokio_postgres_rustls::MakeRu
     Ok(tls)
 }
 
-impl r2d2::ManageConnection for PostgresConnectionManager {
-    type Connection = BoundedPostgresClient;
-    type Error = std::io::Error;
+impl deadpool::managed::Manager for PostgresConnectionManager {
+    type Type = BoundedPostgresClient;
+    type Error = anyhow::Error;
 
-    fn connect(&self) -> std::result::Result<Self::Connection, Self::Error> {
-        BoundedPostgresClient::connect(self)
-            .map_err(|error| std::io::Error::other(error.to_string()))
+    async fn create(&self) -> Result<Self::Type> {
+        BoundedPostgresClient::connect(self).await
     }
 
-    fn is_valid(&self, conn: &mut Self::Connection) -> std::result::Result<(), Self::Error> {
-        conn.run(
-            async |client| {
-                client.simple_query("").await?;
-                Ok(())
-            },
-            POSTGRES_CONNECTION_TIMEOUT,
-        )
-        .map_err(|error| std::io::Error::other(error.to_string()))
-    }
-
-    fn has_broken(&self, conn: &mut Self::Connection) -> bool {
-        conn.broken || conn.client.is_closed()
+    async fn recycle(
+        &self,
+        client: &mut Self::Type,
+        _: &deadpool::managed::Metrics,
+    ) -> deadpool::managed::RecycleResult<Self::Error> {
+        if client.broken || client.client.is_closed() {
+            return Err(deadpool::managed::RecycleError::message(
+                "discarding unfinished or closed session",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -241,7 +225,6 @@ enum PostgresTlsMode {
 }
 
 struct BoundedPostgresClient {
-    runtime: tokio::runtime::Runtime,
     client: tokio_postgres::Client,
     connection: tokio::task::JoinHandle<()>,
     tls: PostgresTlsMode,
@@ -249,75 +232,62 @@ struct BoundedPostgresClient {
 }
 
 impl BoundedPostgresClient {
-    fn connect(manager: &PostgresConnectionManager) -> Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let (client, connection) = runtime.block_on(async {
-            tokio::time::timeout(POSTGRES_CONNECTION_TIMEOUT, async {
-                match &manager.tls {
-                    PostgresTlsMode::Plain => {
-                        let (client, connection) =
-                            manager.config.connect(tokio_postgres::NoTls).await?;
-                        Ok::<_, tokio_postgres::Error>((
-                            client,
-                            tokio::spawn(async move {
-                                let _ = connection.await;
-                            }),
-                        ))
-                    }
-                    PostgresTlsMode::Rustls(tls) => {
-                        let (client, connection) = manager.config.connect(tls.clone()).await?;
-                        Ok((
-                            client,
-                            tokio::spawn(async move {
-                                let _ = connection.await;
-                            }),
-                        ))
-                    }
+    async fn connect(manager: &PostgresConnectionManager) -> Result<Self> {
+        tokio::time::timeout(POSTGRES_CONNECTION_TIMEOUT, async {
+            let (client, connection) = match &manager.tls {
+                PostgresTlsMode::Plain => {
+                    let (client, connection) =
+                        manager.config.connect(tokio_postgres::NoTls).await?;
+                    (
+                        client,
+                        tokio::spawn(async move {
+                            let _ = connection.await;
+                        }),
+                    )
                 }
+                PostgresTlsMode::Rustls(tls) => {
+                    let (client, connection) = manager.config.connect(tls.clone()).await?;
+                    (
+                        client,
+                        tokio::spawn(async move {
+                            let _ = connection.await;
+                        }),
+                    )
+                }
+            };
+            Ok(Self {
+                client,
+                connection,
+                tls: manager.tls.clone(),
+                broken: false,
             })
-            .await
-            .context("PostgreSQL connection timed out")?
-            .map_err(anyhow::Error::from)
-        })?;
-        Ok(Self {
-            runtime,
-            client,
-            connection,
-            tls: manager.tls.clone(),
-            broken: false,
         })
+        .await
+        .context("PostgreSQL handshake timed out")?
     }
 
-    fn run<T>(
-        &mut self,
-        operation: impl AsyncFnOnce(&mut tokio_postgres::Client) -> Result<T>,
+    async fn run<'a, T, F: Future<Output = Result<T>> + Send>(
+        &'a mut self,
+        operation: impl FnOnce(&'a mut tokio_postgres::Client) -> F + Send,
         budget: Duration,
     ) -> Result<T> {
-        let result = self
-            .runtime
-            .block_on(async { tokio::time::timeout(budget, operation(&mut self.client)).await });
-        match result {
-            Ok(result) => result,
+        // If the caller cancels this future, recycle must discard the session.
+        self.broken = true;
+        let cancel = self.client.cancel_token();
+        match tokio::time::timeout(budget, operation(&mut self.client)).await {
+            Ok(result) => {
+                self.broken = false;
+                result
+            }
             Err(_) => {
-                self.broken = true;
-                let cancel = self.client.cancel_token();
                 self.connection.abort();
-                // Drive the abort to close the socket, and cancel a backend that
-                // is waiting for a lock and may not observe TCP EOF promptly.
-                self.runtime.block_on(async {
-                    tokio::task::yield_now().await;
-                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
-                        match &self.tls {
-                            PostgresTlsMode::Plain => {
-                                cancel.cancel_query(tokio_postgres::NoTls).await
-                            }
-                            PostgresTlsMode::Rustls(tls) => cancel.cancel_query(tls.clone()).await,
-                        }
-                    })
-                    .await;
-                });
+                let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                    match &self.tls {
+                        PostgresTlsMode::Plain => cancel.cancel_query(tokio_postgres::NoTls).await,
+                        PostgresTlsMode::Rustls(tls) => cancel.cancel_query(tls.clone()).await,
+                    }
+                })
+                .await;
                 bail!("PostgreSQL operation timed out; connection discarded")
             }
         }
@@ -334,16 +304,16 @@ impl Drop for BoundedPostgresClient {
 mod tests {
     use super::*;
 
-    #[test]
-    fn transaction_retry_replays_only_retryable_failures() {
+    #[tokio::test]
+    async fn transaction_retry_replays_only_retryable_failures() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
             .expect("isolated test database required");
         let pool = PostgresPool::new(&url, "transaction retry regression").unwrap();
         let attempts = AtomicUsize::new(0);
-        let value: i32 = pool
-            .with_serializable_client(async |client| {
+        let value: i32 = crate::postgres_support::retry_serializable(|| async {
+            pool.acquire().await?.with_client(async |client| {
                 let transaction = client.transaction().await?;
                 if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                     transaction
@@ -353,35 +323,42 @@ mod tests {
                 let row = transaction.query_one("SELECT 42::int", &[]).await?;
                 transaction.commit().await?;
                 Ok(row.get(0))
-            })
+            }).await
+        }).await
             .unwrap();
         assert_eq!(value, 42);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
 
         for (code, expected_attempts) in [("23505", 1), ("40P01", 5)] {
             let attempts = AtomicUsize::new(0);
-            let result: Result<()> = pool.with_serializable_client(async |client| {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                let transaction = client.transaction().await?;
-                transaction
+            let result: Result<()> = crate::postgres_support::retry_serializable(|| async {
+                pool.acquire()
+                    .await?
+                    .with_client(async |client| {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        let transaction = client.transaction().await?;
+                        transaction
                     .batch_execute(&format!(
                         "DO $$ BEGIN RAISE EXCEPTION 'retry fixture' USING ERRCODE='{code}'; END $$"
                     ))
                     .await?;
-                transaction.commit().await?;
-                Ok(())
-            });
+                        transaction.commit().await?;
+                        Ok(())
+                    })
+                    .await
+            })
+            .await;
             assert!(result.is_err());
             assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
         }
     }
 
-    #[test]
-    fn query_deadline_discards_the_session_and_cancels_the_backend() {
+    #[tokio::test]
+    async fn query_deadline_discards_the_session_and_cancels_the_backend() {
         let url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
             .expect("isolated test database required");
         let manager = PostgresConnectionManager::new(&url, "deadline regression").unwrap();
-        let mut client = BoundedPostgresClient::connect(&manager).unwrap();
+        let mut client = BoundedPostgresClient::connect(&manager).await.unwrap();
         let pid: i32 = client
             .run(
                 async |client| {
@@ -392,6 +369,7 @@ mod tests {
                 },
                 POSTGRES_CONNECTION_TIMEOUT,
             )
+            .await
             .unwrap();
         let started = std::time::Instant::now();
         assert!(
@@ -403,11 +381,12 @@ mod tests {
                     },
                     Duration::from_millis(100)
                 )
+                .await
                 .is_err()
         );
         assert!(started.elapsed() < Duration::from_secs(2));
         assert!(client.broken);
-        let mut observer = BoundedPostgresClient::connect(&manager).unwrap();
+        let mut observer = BoundedPostgresClient::connect(&manager).await.unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             let exists: bool = observer
@@ -423,6 +402,7 @@ mod tests {
                     },
                     POSTGRES_CONNECTION_TIMEOUT,
                 )
+                .await
                 .unwrap();
             if !exists {
                 break;
@@ -431,12 +411,12 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "timed-out session remained on the server"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
-    #[test]
-    fn unanswered_postgres_handshake_has_a_deadline() {
+    #[tokio::test]
+    async fn unanswered_postgres_handshake_has_a_deadline() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -454,7 +434,7 @@ mod tests {
         )
         .unwrap();
         let started = std::time::Instant::now();
-        assert!(BoundedPostgresClient::connect(&manager).is_err());
+        assert!(BoundedPostgresClient::connect(&manager).await.is_err());
         assert!(started.elapsed() < Duration::from_secs(7));
         server.join().unwrap();
     }

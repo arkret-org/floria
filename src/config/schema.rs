@@ -172,28 +172,6 @@ fn notify_auth_schema() -> Value {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-            "bearer_tokens": string_or_string_list_schema(),
-            "bearer_token_hashes": {
-                "description": "Plain or `sha256:`-prefixed 32-byte hex digests of bearer tokens.",
-                "oneOf": [
-                    {"type": "string"},
-                    {"type": "array", "items": {"type": "string"}}
-                ]
-            },
-            "trusted_service_ids": {
-                "description": "Allowlisted stable service core ids carried by Source-Service-ID.",
-                "oneOf": [
-                    {"type": "string"},
-                    {"type": "array", "items": {"type": "string"}}
-                ]
-            },
-            "plaintext_metadata_service_ids": {
-                "description": "Stable service core ids allowed to send visible notification metadata.",
-                "oneOf": [
-                    {"type": "string"},
-                    {"type": "array", "items": {"type": "string"}}
-                ]
-            },
             "gateway_service_did": {
                 "type": ["string", "null"],
                 "description": "Resolvable DID for this gateway; its stable core is derived for service_id and transport headers."
@@ -202,8 +180,6 @@ fn notify_auth_schema() -> Value {
                 "type": ["object", "null"],
                 "description": "Complete authenticated method evidence served by ak.open.service.resolution.resource.get.v1. Its DID, service kind, terminal coordinates and ArkretService endpoint must match this Gateway configuration."
             },
-            "require_message_signatures": {"type": "boolean", "default": false},
-            "signature_max_skew_seconds": {"type": "integer", "minimum": 1, "default": 300},
             "mtls_verified_header": {"type": "string", "default": "x-client-certificate-verified"},
             "mtls_fingerprint_header": {"type": "string", "default": "x-client-certificate-sha256"},
             "mtls_subject_dn_header": {"type": "string", "default": "x-client-certificate-subject"},
@@ -211,12 +187,7 @@ fn notify_auth_schema() -> Value {
             "production_mode": {
                 "type": "boolean",
                 "default": false,
-                "description": "When true, refuses to start in profiles that allow anonymous or bearer-only auth without HTTP Message Signature/mTLS."
-            },
-            "bind_bearer_to_origin_id": {
-                "type": "boolean",
-                "default": false,
-                "description": "When true, gateway-wide bearer tokens are rejected; the bearer must match a per-principal token for the declared origin_id."
+                "description": "Require authenticated gateway resolution at startup."
             },
             "service_principals": {
                 "type": "object",
@@ -237,8 +208,8 @@ fn notify_auth_schema() -> Value {
             "replay_window_seconds": {
                 "type": "integer",
                 "minimum": 0,
-                "default": 0,
-                "description": "Retention of the verified signer, key and nonce (minimum 61 seconds) for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis."
+                "default": 300,
+                "description": "Retention of signer, key and nonce. Configured principals require at least 61 seconds."
             }
         }
     })
@@ -251,8 +222,6 @@ fn service_principal_schema() -> Value {
         "properties": {
             "service_kind": {"type": ["string", "null"]},
             "allow_plaintext_metadata": {"type": "boolean", "default": false},
-            "bearer_tokens": string_or_string_list_schema(),
-            "bearer_token_hashes": string_or_string_list_schema(),
             "signature_verification_method": {"type": ["string", "null"]},
             "signature_public_key_hex": {"type": ["string", "null"], "pattern": "^[0-9a-fA-F]{64}$"},
             "require_mtls": {"type": "boolean", "default": false},

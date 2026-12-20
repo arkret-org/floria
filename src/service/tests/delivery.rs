@@ -95,7 +95,7 @@ async fn per_pushkin_concurrency_limit_does_not_leak_provider_state() {
         .json(&payload(vec![device("com.example.app", "one")]))
         .send(&service);
     let request_b = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "second", true)
+        .idempotency_key("second")
         .json(&payload(vec![device("com.example.app", "two")]))
         .send(&service);
 
@@ -365,18 +365,22 @@ async fn postgres_multi_process_mixed_device_replay() {
         assert!(one.wait().unwrap().success());
         assert!(two.wait().unwrap().success());
         let pool = crate::postgres_support::PostgresPool::new(&url, "receipt proof").unwrap();
-        crate::registrations::test_support::database(|| {
-            pool.with_client(async |c| {
-                let row = c
-                    .query_one(
-                        "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
-                        &[&gateway],
-                    )
-                    .await?;
-                assert_eq!(row.get::<_, i64>(0), 1);
-                Ok(())
-            })
-            .unwrap()
+        crate::registrations::test_support::database(async || {
+            pool.acquire()
+                .await
+                .unwrap()
+                .with_client(async |c| {
+                    let row = c
+                        .query_one(
+                            "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
+                            &[&gateway],
+                        )
+                        .await?;
+                    assert_eq!(row.get::<_, i64>(0), 1);
+                    Ok(())
+                })
+                .await
+                .unwrap()
         });
     }
     let mut body = payload(vec![
@@ -423,22 +427,26 @@ async fn postgres_multi_process_mixed_device_replay() {
     handle.await.unwrap();
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     let pool = crate::postgres_support::PostgresPool::new(&url, "receipt proof").unwrap();
-    crate::registrations::test_support::database(|| {
-        pool.with_client(async |c| {
-            let row = c
-                .query_one(
-                    "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
+    crate::registrations::test_support::database(async || {
+        pool.acquire()
+            .await
+            .unwrap()
+            .with_client(async |c| {
+                let row = c
+                    .query_one(
+                        "SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",
+                        &[&gateway],
+                    )
+                    .await?;
+                assert_eq!(row.get::<_, i64>(0), 0);
+                c.execute(
+                    "DELETE FROM floria_notify_receipts WHERE gateway=$1",
                     &[&gateway],
                 )
                 .await?;
-            assert_eq!(row.get::<_, i64>(0), 0);
-            c.execute(
-                "DELETE FROM floria_notify_receipts WHERE gateway=$1",
-                &[&gateway],
-            )
-            .await?;
-            Ok(())
-        })
-        .unwrap()
+                Ok(())
+            })
+            .await
+            .unwrap()
     });
 }

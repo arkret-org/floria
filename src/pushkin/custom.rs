@@ -3,9 +3,7 @@
 //! Routes notifications to an arbitrary HTTPS endpoint chosen by the
 //! operator. Supports three outbound authentication modes that can be
 //! mixed and matched: Bearer token, HMAC-SHA256 signature header, and
-//! mTLS client certificate. The endpoint URL may include a
-//! `{push_key}` template variable that the gateway substitutes at
-//! dispatch time so the same pushkin can fan out to per-user webhooks.
+//! mTLS client certificate. Only a fixed operator endpoint receives requests.
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -51,7 +49,6 @@ static CUSTOM_STATUS_CODES: LazyLock<prometheus::IntCounterVec> = LazyLock::new(
     .expect("register floria_custom_status_codes")
 });
 
-const PUSH_KEY_PLACEHOLDER: &str = "{push_key}";
 const CUSTOM_MAX_TRIES: usize = 3;
 const CUSTOM_RETRY_DELAY_BASE_SECS: u64 = 5;
 
@@ -60,7 +57,7 @@ pub struct CustomPushkin {
     gate: ConcurrencyGate,
     _connection_semaphore: Arc<Semaphore>,
     client: Client,
-    url_template: String,
+    url: String,
     auth: CustomAuth,
 }
 
@@ -102,8 +99,10 @@ impl CustomPushkin {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             bail!("custom pushkin url must be http(s): `{url}`");
         }
-        let validation_url = url.replace(PUSH_KEY_PLACEHOLDER, "probe");
-        crate::egress::validate_http_url_for_egress(&validation_url, "custom pushkin url")
+        if url.contains(['{', '}']) {
+            bail!("custom pushkin requires a fixed endpoint");
+        }
+        crate::egress::validate_http_url_for_egress(&url, "custom pushkin url")
             .map_err(anyhow::Error::msg)?;
 
         let auth_kind = app.get_string("auth")?.unwrap_or_else(|| "none".to_owned());
@@ -142,17 +141,9 @@ impl CustomPushkin {
             gate,
             _connection_semaphore: connection_semaphore,
             client,
-            url_template: url,
+            url,
             auth,
         })
-    }
-
-    fn resolve_url(&self, device: &PushRegistrationRecord) -> Result<String, DispatchError> {
-        if !self.url_template.contains(PUSH_KEY_PLACEHOLDER) {
-            return Ok(self.url_template.clone());
-        }
-        let escaped = urlencoding_encode(device.push_key().unwrap_or_default());
-        Ok(self.url_template.replace(PUSH_KEY_PLACEHOLDER, &escaped))
     }
 
     fn build_body(
@@ -198,10 +189,9 @@ impl CustomPushkin {
         &self,
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
-        let url = self.resolve_url(device)?;
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let parsed_url =
-            crate::egress::validate_http_url_for_egress(&url, "custom pushkin request")
+            crate::egress::validate_http_url_for_egress(&self.url, "custom pushkin request")
                 .map_err(DispatchError::remote)?;
         let body = self.build_body(notification, device)?;
         let body_bytes = serde_json::to_vec(&body)
@@ -256,8 +246,8 @@ impl CustomPushkin {
             .inc();
         let retry_after = parse_retry_after(response.headers());
         match status.as_u16() {
-            200..=299 => Ok(vec![]),
-            410 | 404 => Ok(vec![device.push_key().unwrap_or_default().to_owned()]),
+            200..=299 => Ok(crate::pushkin::DispatchOutcome::Accepted),
+            410 | 404 => Ok(crate::pushkin::DispatchOutcome::InvalidRegistration),
             _ => Err(custom_response_error(status, retry_after)),
         }
     }
@@ -296,10 +286,10 @@ impl Pushkin for CustomPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         _context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
         if device.push_key().is_none() {
-            return Ok(vec![device.push_key().unwrap_or_default().to_owned()]);
+            return Ok(crate::pushkin::DispatchOutcome::InvalidRegistration);
         }
 
         for attempt in 0..CUSTOM_MAX_TRIES {
@@ -348,38 +338,9 @@ fn build_http_client(proxy: Option<&str>, identity_path: Option<&Path>) -> Resul
         .context("failed to build custom HTTP client")
 }
 
-fn urlencoding_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.as_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(*byte as char)
-            }
-            _ => out.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn url_template_substitutes_push_key() {
-        let pushkin = CustomPushkin {
-            matcher: AppMatcher::new("com.example.custom".to_owned()).unwrap(),
-            gate: ConcurrencyGate::new(1),
-            _connection_semaphore: Arc::new(Semaphore::new(1)),
-            client: Client::builder().build().unwrap(),
-            url_template: "https://example.com/notify/{push_key}".to_owned(),
-            auth: CustomAuth::None,
-        };
-        let device = crate::pushkin::test_fixtures::device("com.example.custom", "user/abc");
-        let url = pushkin.resolve_url(&device).unwrap();
-        assert_eq!(url, "https://example.com/notify/user%2Fabc");
-    }
-
     #[test]
     fn provider_failures_do_not_embed_resolved_url_or_response_body() {
         let retryable = custom_response_error(StatusCode::BAD_GATEWAY, None);

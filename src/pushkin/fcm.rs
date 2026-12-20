@@ -174,7 +174,7 @@ impl FcmPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         data: Map<String, Value>,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let service_account = self
             .auth
             .service_account
@@ -257,10 +257,7 @@ impl FcmPushkin {
                     FCM_STATUS_CODES
                         .with_label_values(&[self.name(), &response.status().as_u16().to_string()])
                         .inc();
-                    match self
-                        .handle_v1_response(response, device.push_key().unwrap_or_default())
-                        .await
-                    {
+                    match self.handle_v1_response(response).await {
                         Ok(result) => return Ok(result),
                         Err(error @ DispatchError::Temporary { .. })
                             if attempt + 1 < FCM_MAX_TRIES =>
@@ -287,15 +284,14 @@ impl FcmPushkin {
     async fn handle_v1_response(
         &self,
         response: reqwest::Response,
-        push_key: &str,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let status = response.status();
         let retry_after = parse_retry_after(response.headers());
         let body = response.text().await.map_err(|error| {
             DispatchError::remote(format!("failed to read FCM response: {error}"))
         })?;
 
-        classify_fcm_v1_response(status.as_u16(), retry_after, &body, push_key)
+        classify_fcm_v1_response(status.as_u16(), retry_after, &body)
     }
 
     fn build_data(
@@ -388,11 +384,11 @@ impl Pushkin for FcmPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         _context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         let Some(data) = self.build_data(notification)? else {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
         self.dispatch_v1(notification, device, data).await
     }
@@ -400,6 +396,10 @@ impl Pushkin for FcmPushkin {
 
 impl ServiceAccountSigner {
     async fn access_token(&self, client: &Client) -> Result<String, DispatchError> {
+        if let Some(token) = self.cache.valid_token().await {
+            return Ok(token);
+        }
+        let _refresh = self.cache.begin_refresh().await;
         if let Some(token) = self.cache.valid_token().await {
             return Ok(token);
         }
@@ -460,7 +460,9 @@ impl ServiceAccountSigner {
         self.cache
             .store(
                 token.access_token.clone(),
-                Instant::now() + Duration::from_secs(token.expires_in.max(60)),
+                Instant::now()
+                    .checked_add(Duration::from_secs(token.expires_in))
+                    .ok_or_else(|| DispatchError::remote("provider token expiry out of range"))?,
             )
             .await;
         Ok(token.access_token)
@@ -489,8 +491,7 @@ fn classify_fcm_v1_response(
     status: u16,
     retry_after: Option<Duration>,
     body: &str,
-    push_key: &str,
-) -> Result<Vec<String>, DispatchError> {
+) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
     match status {
         500..=599 => Err(DispatchError::temporary(
             format!("FCM server error: {status}"),
@@ -505,12 +506,12 @@ fn classify_fcm_v1_response(
         403 => Err(DispatchError::remote(format!(
             "FCM sender mismatch: {body}"
         ))),
-        404 => Ok(vec![push_key.to_owned()]),
+        404 => Ok(crate::pushkin::DispatchOutcome::InvalidRegistration),
         429 => Err(DispatchError::temporary(
             "FCM message quota exceeded".to_owned(),
             retry_after.or(Some(Duration::from_secs(FCM_RETRY_DELAY_QUOTA_SECS))),
         )),
-        200..=299 => Ok(vec![]),
+        200..=299 => Ok(crate::pushkin::DispatchOutcome::Accepted),
         _ => Err(DispatchError::remote(format!(
             "unexpected FCM status: {}",
             reqwest::StatusCode::from_u16(status)
@@ -640,14 +641,17 @@ mod tests {
 
     #[test]
     fn v1_not_found_rejects_push_key() {
-        let rejected = classify_fcm_v1_response(404, None, "", "spqr").unwrap();
+        let rejected = classify_fcm_v1_response(404, None, "").unwrap();
 
-        assert_eq!(rejected, vec!["spqr".to_owned()]);
+        assert_eq!(
+            rejected,
+            crate::pushkin::DispatchOutcome::InvalidRegistration
+        );
     }
 
     #[test]
     fn fcm_quota_errors_are_temporary() {
-        let error = classify_fcm_v1_response(429, None, "", "spqr").unwrap_err();
+        let error = classify_fcm_v1_response(429, None, "").unwrap_err();
 
         assert!(error.is_temporary());
         assert_eq!(

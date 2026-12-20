@@ -198,10 +198,10 @@ pub(super) async fn dispatch_with_retries<Attempt, Fut, OnRetry>(
     retry_delay_base_secs: u64,
     attempt_fn: Attempt,
     on_retry: OnRetry,
-) -> Result<Vec<String>, DispatchError>
+) -> Result<crate::pushkin::DispatchOutcome, DispatchError>
 where
     Attempt: Fn() -> Fut,
-    Fut: Future<Output = Result<Vec<String>, DispatchError>>,
+    Fut: Future<Output = Result<crate::pushkin::DispatchOutcome, DispatchError>>,
     OnRetry: Fn(usize, Duration),
 {
     for attempt in 0..max_tries {
@@ -236,7 +236,7 @@ pub(super) fn empty_push_key_rejection(
     provider: &str,
     key_field: &str,
     device: &PushRegistrationRecord,
-) -> Option<Vec<String>> {
+) -> Option<crate::pushkin::DispatchOutcome> {
     if device.push_key().is_some() {
         return None;
     }
@@ -245,7 +245,7 @@ pub(super) fn empty_push_key_rejection(
     // `tracing::field::display` into scope and a local of that name
     // shadows it inside the format string.
     tracing::warn!("rejecting {provider} device due to empty {key_field}");
-    Some(vec![device.push_key().unwrap_or_default().to_owned()])
+    Some(crate::pushkin::DispatchOutcome::InvalidRegistration)
 }
 
 /// Case-insensitive "subject word AND state word" probe.

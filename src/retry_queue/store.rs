@@ -22,21 +22,24 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn new(url: &str, gateway: String, cipher: RetryQueueCipher) -> Result<Self> {
+    pub(super) async fn new(url: &str, gateway: String, cipher: RetryQueueCipher) -> Result<Self> {
         let pool = PostgresPool::new(url, "notify takeover")?;
-        pool.with_client(async |client| {
-            let tx = client.transaction().await?;
-            tx.batch_execute("SELECT pg_advisory_xact_lock(hashtext('floria_notify_schema'))")
+        pool.acquire()
+            .await?
+            .with_client(async |client| {
+                let tx = client.transaction().await?;
+                tx.batch_execute("SELECT pg_advisory_xact_lock(hashtext('floria_notify_schema'))")
+                    .await?;
+                tx.batch_execute(include_str!("schema.sql")).await?;
+                tx.execute(
+                    "INSERT INTO floria_notify_usage (gateway) VALUES ($1) ON CONFLICT DO NOTHING",
+                    &[&gateway],
+                )
                 .await?;
-            tx.batch_execute(include_str!("schema.sql")).await?;
-            tx.execute(
-                "INSERT INTO floria_notify_usage (gateway) VALUES ($1) ON CONFLICT DO NOTHING",
-                &[&gateway],
-            )
+                tx.commit().await?;
+                Ok(())
+            })
             .await?;
-            tx.commit().await?;
-            Ok(())
-        })?;
         Ok(Self {
             pool,
             gateway,
@@ -44,24 +47,24 @@ impl Store {
         })
     }
 
-    pub(super) fn ready(&self) -> Result<()> {
-        self.pool.with_client(async |client| {
+    pub(super) async fn ready(&self) -> Result<()> {
+        self.pool.acquire().await?.with_client(async |client| {
             client
                 .batch_execute("SELECT reserved_bytes FROM floria_notify_receipts, floria_notify_jobs, floria_notify_usage LIMIT 0")
                 .await?;
             Ok(())
-        })
+        }).await
     }
 
     // The unique insert serializes competing gateways. A losing transaction
     // reads the winner's committed receipt, even if the first HTTP reply was lost.
-    pub(super) fn decide(
+    pub(super) async fn decide(
         &self,
         submission: &Submission,
         plan: Option<(PushNotifyHttpResponse, Vec<RetryEnvelope>)>,
         config: &RetryQueueConfig,
     ) -> Result<Decision> {
-        self.pool.with_client(async |client| {
+        self.pool.acquire().await?.with_client(async |client| {
             let tx = client.transaction().await?;
             let key = &submission.key;
             let lookup_only = plan.is_none();
@@ -96,7 +99,7 @@ impl Store {
                 None if lookup_only => Ok(Decision::Miss),
                 None => anyhow::bail!("concurrent receipt expired during replay"),
             }
-        })
+        }).await
     }
 
     async fn admit(
@@ -151,8 +154,8 @@ impl Store {
         Ok(true)
     }
 
-    pub(super) fn status(&self, key_hash: &str) -> Result<Option<PushNotifyHttpResponse>> {
-        self.pool.with_client(async |client| {
+    pub(super) async fn status(&self, key_hash: &str) -> Result<Option<PushNotifyHttpResponse>> {
+        self.pool.acquire().await?.with_client(async |client| {
             let rows=client.query("SELECT response FROM floria_notify_receipts WHERE gateway=$1 AND key_hash=$2 LIMIT 2",
                 &[&self.gateway,&key_hash]).await?;
             // An unscoped operator key can be ambiguous across tenants.
@@ -160,16 +163,21 @@ impl Store {
                 [row]=>Ok(Some(serde_json::from_str(row.get(0))?)),
                 _=>Ok(None)
             }
-        })
+        }).await
     }
 
-    pub(super) fn maintain(&self, capacity: i64) -> Result<(i64, i64)> {
+    pub(super) async fn maintain(&self, capacity: i64) -> Result<(i64, i64)> {
         self.maintain_with_retention(capacity, Duration::from_secs(24 * 60 * 60))
+            .await
     }
 
-    fn maintain_with_retention(&self, capacity: i64, retention: Duration) -> Result<(i64, i64)> {
+    async fn maintain_with_retention(
+        &self,
+        capacity: i64,
+        retention: Duration,
+    ) -> Result<(i64, i64)> {
         let seconds = retention.as_secs_f64();
-        self.pool.with_client(async |client|{
+        self.pool.acquire().await?.with_client(async |client|{
             // Separate short transactions. Skip rows another gateway worker
             // is pruning and never remove receipts that still own a job.
             for _ in 0..16 {
@@ -189,11 +197,11 @@ impl Store {
                 &[&self.gateway],
             ).await?;
             Ok((row.get(0), row.get(1)))
-        })
+        }).await
     }
 
-    pub(super) fn claim(&self) -> Result<Option<Claim>> {
-        self.pool.with_client(async |client| {
+    pub(super) async fn claim(&self) -> Result<Option<Claim>> {
+        self.pool.acquire().await?.with_client(async |client| {
             let Some(row)=client.query_opt("UPDATE floria_notify_jobs SET lease=lease+1, due=clock_timestamp()+interval '2 minutes'
                 WHERE id=(SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal IS NULL AND due<=now()
                     ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
@@ -209,15 +217,15 @@ impl Store {
                     Ok(None)
                 }
             }
-        })
+        }).await
     }
 
     fn decode(&self, raw: &str) -> Result<RetryEnvelope> {
         Ok(serde_json::from_slice(&self.cipher.open(raw)?)?)
     }
 
-    pub(super) fn save_claim(&self, claim: &Claim, action: Option<Action>) -> Result<bool> {
-        self.pool.with_client(async |client|{
+    pub(super) async fn save_claim(&self, claim: &Claim, action: Option<Action>) -> Result<bool> {
+        self.pool.acquire().await?.with_client(async |client|{
             let params:&[&(dyn tokio_postgres::types::ToSql+Sync)]=&[&claim.id,&claim.lease,&self.gateway];
             let changed=match action {
                 Some(Action::Delivered)=>client.execute("DELETE FROM floria_notify_jobs WHERE id=$1 AND lease=$2 AND gateway=$3
@@ -237,35 +245,35 @@ impl Store {
                 }
             };
             Ok(changed==1)
-        })
+        }).await
     }
 
-    pub(super) fn dead(&self, limit: i64) -> Result<Vec<RetryEnvelope>> {
-        self.pool.with_client(async |client|{
+    pub(super) async fn dead(&self, limit: i64) -> Result<Vec<RetryEnvelope>> {
+        self.pool.acquire().await?.with_client(async |client|{
             client.query("SELECT payload FROM floria_notify_jobs WHERE gateway=$1 AND terminal='dead' ORDER BY due DESC,id DESC LIMIT $2",
                 &[&self.gateway,&limit]).await?.iter().map(|row|self.decode(row.get(0))).collect()
-        })
+        }).await
     }
 }
 
 #[cfg(test)]
 impl Store {
-    pub(super) fn prune_expired_for_test(&self) -> Result<(i64, i64)> {
-        self.maintain_with_retention(1024, Duration::ZERO)
+    pub(super) async fn prune_expired_for_test(&self) -> Result<(i64, i64)> {
+        self.maintain_with_retention(1024, Duration::ZERO).await
     }
 
-    pub(super) fn expire_for_test(&self, corrupt: bool) -> Result<()> {
-        self.pool.with_client(async |c|{
+    pub(super) async fn expire_for_test(&self, corrupt: bool) -> Result<()> {
+        self.pool.acquire().await?.with_client(async |c|{
             c.execute("UPDATE floria_notify_jobs SET due=now()-interval '1 second',payload=CASE WHEN $2 THEN 'broken' ELSE payload END WHERE gateway=$1 AND terminal IS NULL",&[&self.gateway,&corrupt]).await?;
             Ok(())
-        })
+        }).await
     }
-    pub(super) fn check_quarantine_and_cleanup(&self) -> Result<()> {
-        self.pool.with_client(async |c|{
+    pub(super) async fn check_quarantine_and_cleanup(&self) -> Result<()> {
+        self.pool.acquire().await?.with_client(async |c|{
             let count:i64=c.query_one("SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1 AND terminal='corrupt'",&[&self.gateway]).await?.get(0);
             assert_eq!(count,2);
             c.execute("DELETE FROM floria_notify_receipts WHERE gateway=$1",&[&self.gateway]).await?;
             Ok(())
-        })
+        }).await
     }
 }

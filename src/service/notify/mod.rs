@@ -261,28 +261,36 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         return;
     }
     let notification = request.notification;
-    let mut registrations = Vec::with_capacity(notification.devices.len());
-    for device in &notification.devices {
-        match state
-            .resolve_registration(source, &push_target_id(&notification), &device.device_id)
-            .await
-        {
-            Ok(registration) => registrations.push(registration),
-            Err(error) => {
-                tracing::error!(%error, "durable registration lookup failed");
-                finish_error(
-                    res,
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
-                    "push registration store unavailable",
-                    None,
-                    Some(&request_id),
-                    started,
-                );
-                return;
-            }
+    let devices: Vec<_> = notification
+        .devices
+        .iter()
+        .map(|device| device.device_id.clone())
+        .collect();
+    let registrations = match crate::resolve_registrations(
+        &state.registrations,
+        state.registration_handoff.as_deref(),
+        &state.public_base_url,
+        source,
+        &push_target_id(&notification),
+        &devices,
+    )
+    .await
+    {
+        Ok(registrations) => registrations,
+        Err(error) => {
+            tracing::error!(%error, "durable registration lookup failed");
+            finish_error(
+                res,
+                StatusCode::SERVICE_UNAVAILABLE,
+                arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
+                "push registration store unavailable",
+                None,
+                Some(&request_id),
+                started,
+            );
+            return;
         }
-    }
+    };
 
     match validate_notification_contract(&notification, &caller) {
         Ok(()) => {}

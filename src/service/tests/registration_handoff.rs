@@ -90,7 +90,6 @@ async fn configured_handoff_test_service(
     ));
     let mut auth = NotifyAuthConfig::default();
     auth.gateway_service_did = Some(gateway_did.as_str().to_owned());
-    auth.require_message_signatures = true;
     auth.replay_window_seconds = 300;
     auth.service_principals =
         HashMap::from([("ak:did_core:web:sync.example.com".to_owned(), principal)]);

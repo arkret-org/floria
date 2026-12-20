@@ -1,37 +1,17 @@
 # Kubernetes Deployment
 
-Reference deployment shapes for running floria on Kubernetes. floria
-itself is a stateless gateway, but every interesting deployment relies
-on at least one stateful peer (Redis for dedup / nonce / retry queue,
-and optionally PostgreSQL for the dead-letter overlay), so the
-manifests below show the StatefulSet pattern that anchors them.
+Replicas share PostgreSQL for durable registration handoff, admission receipts,
+encrypted retry jobs, leases and dead letters. Provision the database before
+starting the Deployment. All replicas serving one gateway use the same gateway
+identity and encryption keys. Use a shared Redis service for signature nonce
+replay protection and distributed rate limits. Configure the signing key of
+each approved caller and ensure the ingress preserves the signed request URI.
 
-## Topology
+## Redis
 
-```
-+----------------+        +-----------------+        +---------------+
-| floria (Deploy)| -----> | redis (StatefulSet, HA) | <----+ chime / |
-+----------------+        +-----------------+        |   codmin    |
-        |                                            +---------------+
-        v
-+----------------+
-| Apple/Google/  |
-|   WebPush      |
-+----------------+
-```
-
-floria is deployed as a `Deployment` (3+ replicas) sitting in front of
-a Redis HA pair (or a managed Redis like ElastiCache / Memorystore /
-Upstash) plus an optional PostgreSQL instance for the
-dead-letter overlay.
-
-## Redis HA — StatefulSet
-
-The simplest HA topology that floria fully supports is Redis with one
-primary and one replica behind a single VIP/Sentinel. Operators using
-clustered Redis can also point `redis_url` at the cluster — floria's
-nonce / dedup / rate-limit / retry-queue clients all use stable hash
-tags so a clustered deployment co-locates per-subject keys.
+The example below illustrates a standalone instance. In production, configure
+a highly available primary endpoint and a no-eviction policy to retain live
+replay keys.
 
 ```yaml
 apiVersion: apps/v1
@@ -50,7 +30,7 @@ spec:
       containers:
         - name: redis
           image: redis:7.4-alpine
-          args: ["--maxmemory", "512mb", "--maxmemory-policy", "volatile-lru"]
+          args: ["--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
           ports: [{ containerPort: 6379 }]
           volumeMounts:
             - { name: data, mountPath: /data }
@@ -91,11 +71,11 @@ spec:
             - { name: http,    containerPort: 5000 }
             - { name: metrics, containerPort: 8000 }
           # The default Dockerfile HEALTHCHECK is a TCP probe. The
-          # Kubernetes probes below add the HTTP /ready and /health
+          # Kubernetes probes below add the HTTP /readyz and /health
           # endpoints that floria publishes — keep both layers so a
           # half-broken process is taken out of rotation.
           readinessProbe:
-            httpGet: { path: /ready,  port: http }
+            httpGet: { path: /readyz,  port: http }
             initialDelaySeconds: 5
             periodSeconds: 5
             failureThreshold: 3
@@ -122,13 +102,11 @@ spec:
 | Probe        | Endpoint  | Purpose |
 |--------------|-----------|---------|
 | `startupProbe`   | TCP `:5000`        | Wait until the listener is bound |
-| `readinessProbe` | HTTP `/ready`      | Returns 200 only when Redis + audit sinks are reachable |
+| `readinessProbe` | HTTP `/readyz`      | Checks configured PostgreSQL, nonce and rate-limit dependencies |
 | `livenessProbe`  | HTTP `/health`    | Returns 200 while the tokio runtime is responsive |
 
 Use the readiness probe — NOT the liveness probe — to gate rollouts.
-A flaky Redis must temporarily remove the pod from service rather than
-restart-loop it (which would erase in-memory dedup, nonce store, and
-retry queue caches faster than they can refill).
+A dependency outage should remove pods from rotation while preserving running workers and durable leases.
 
 ## Rolling restart
 

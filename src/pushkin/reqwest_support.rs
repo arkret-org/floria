@@ -19,6 +19,7 @@ pub(super) const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(30);
 #[derive(Default)]
 pub(super) struct ExpiringTokenCache {
     cache: Mutex<Option<CachedAccessToken>>,
+    refresh: Mutex<()>,
 }
 
 struct CachedAccessToken {
@@ -27,6 +28,11 @@ struct CachedAccessToken {
 }
 
 impl ExpiringTokenCache {
+    /// Serialize cache misses. A cancelled refresh releases the permit for the next caller.
+    pub async fn begin_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.refresh.lock().await
+    }
+
     pub async fn valid_token(&self) -> Option<String> {
         self.cache
             .lock()
@@ -105,6 +111,10 @@ impl ClientCredentialsGrant {
         if let Some(token) = self.cache.valid_token().await {
             return Ok(token);
         }
+        let _refresh = self.cache.begin_refresh().await;
+        if let Some(token) = self.cache.valid_token().await {
+            return Ok(token);
+        }
 
         let token_url =
             crate::egress::validate_http_url_for_egress(&self.token_url, "push token endpoint")
@@ -144,7 +154,9 @@ impl ClientCredentialsGrant {
         self.cache
             .store(
                 token.access_token.clone(),
-                Instant::now() + Duration::from_secs(token.expires_in.max(60)),
+                Instant::now()
+                    .checked_add(Duration::from_secs(token.expires_in))
+                    .ok_or_else(|| DispatchError::remote("provider token expiry out of range"))?,
             )
             .await;
         Ok(token.access_token)

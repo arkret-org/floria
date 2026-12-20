@@ -50,6 +50,14 @@ pub use xiaomi::XiaomiPushkin;
 pub const DEFAULT_INFLIGHT_REQUEST_LIMIT: usize = 512;
 pub const DEFAULT_MAX_CONNECTIONS: usize = 20;
 
+/// The dispatch contract covers exactly one registration. The provider
+/// never needs to hand sensitive routing material back to the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DispatchOutcome {
+    Accepted,
+    InvalidRegistration,
+}
+
 #[async_trait]
 pub trait Pushkin: Send + Sync {
     fn name(&self) -> &str;
@@ -59,7 +67,7 @@ pub trait Pushkin: Send + Sync {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError>;
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError>;
 }
 
 #[derive(Clone)]

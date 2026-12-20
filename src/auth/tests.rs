@@ -34,8 +34,8 @@ impl Pushkin for NoopPushkin {
         _notification: &arkret_push::PushNotificationEnvelope,
         _device: &arkret_push::PushRegistrationRecord,
         _context: &crate::models::NotificationContext,
-    ) -> Result<Vec<String>, crate::error::DispatchError> {
-        Ok(vec![])
+    ) -> Result<crate::pushkin::DispatchOutcome, crate::error::DispatchError> {
+        Ok(crate::pushkin::DispatchOutcome::Accepted)
     }
 }
 
@@ -50,7 +50,6 @@ fn test_service_with_principal(
     let mut state = AppState::new(Arc::new(registry));
     let mut notify_auth = NotifyAuthConfig::default();
     notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    notify_auth.require_message_signatures = true;
     notify_auth.replay_window_seconds = 300;
     notify_auth.service_principals =
         HashMap::from([("ak:did_core:web:sync.example.com".to_owned(), principal)]);

@@ -21,7 +21,8 @@ use std::sync::Arc;
 use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
 use async_trait::async_trait;
 use floria::AppState;
-use floria::auth::{DESTINATION_SERVICE_ID_HEADER, SOURCE_SERVICE_ID_HEADER};
+#[path = "support/signed_notify.rs"]
+mod signed_notify;
 use floria::config::{NotifyAuthConfig, NotifyServicePrincipalConfig};
 use floria::error::DispatchError;
 use floria::models::NotificationContext;
@@ -30,8 +31,9 @@ use floria::pushkin::{
 };
 use floria::service::build_router;
 use salvo::http::StatusCode;
-use salvo::test::{ResponseExt, TestClient};
+use salvo::test::ResponseExt;
 use serde_json::{Value, json};
+use signed_notify::authenticated_notify_request;
 
 // ---------------------------------------------------------------------------
 // (1) Provider payload sanitizer — per-provider snapshot assertions.
@@ -310,7 +312,7 @@ fn notification_rejects_obsolete_or_dual_unread_count_names() {
 }
 
 #[test]
-fn notification_rejects_an_unknown_route_token_member() {
+fn notification_rejects_an_unknown_route_token_field() {
     let error = serde_json::from_value::<PushNotificationEnvelope>(json!({
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "wakeup_kind": "message",
@@ -347,13 +349,13 @@ impl Pushkin for AcceptPushkin {
         _notification: &PushNotificationEnvelope,
         _device: &PushRegistrationRecord,
         _context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
-        Ok(vec![])
+    ) -> Result<floria::pushkin::DispatchOutcome, DispatchError> {
+        Ok(floria::pushkin::DispatchOutcome::Accepted)
     }
 }
 
 async fn blind_profile_service() -> salvo::Service {
-    // Authenticated principal scoped to the BLIND profile: gives bearer
+    // Authenticated principal scoped to the BLIND profile: gives signing
     // credentials and a delegated service_kind that is NOT in the
     // plaintext-eligible kind list. allow_plaintext_metadata must
     // resolve to false at the auth layer regardless of how the operator
@@ -362,7 +364,12 @@ async fn blind_profile_service() -> salvo::Service {
     auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.service_kind = Some("push_gateway".to_owned());
-    principal.bearer_tokens = vec!["secret-token".to_owned()];
+    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
+    principal.signature_public_key_hex = Some(hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+            .verifying_key()
+            .as_bytes(),
+    ));
     principal.allow_plaintext_metadata = true; // operator flipped it on
     auth.service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
@@ -372,6 +379,9 @@ async fn blind_profile_service() -> salvo::Service {
         Arc::new(AcceptPushkin) as Arc<dyn Pushkin>,
     )]));
     let mut state = AppState::new(Arc::new(registry));
+    state.notify_nonce_store = Some(Arc::new(floria::nonce_store::NonceStore::memory(
+        std::time::Duration::from_secs(300),
+    )));
     state.notify_auth = auth;
     state.notify_retry_queue = Some(Arc::new(
         floria::retry_queue::RetryQueue::postgres(
@@ -383,7 +393,7 @@ async fn blind_profile_service() -> salvo::Service {
         .await
         .unwrap(),
     ));
-    state.registrations = Arc::new(test_registration_directory());
+    state.registrations = Arc::new(test_registration_directory().await);
     salvo::Service::new(build_router(Arc::new(state)))
 }
 
@@ -400,7 +410,12 @@ async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
     auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.service_kind = Some("station".to_owned());
-    principal.bearer_tokens = vec!["secret-token".to_owned()];
+    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
+    principal.signature_public_key_hex = Some(hex::encode(
+        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+            .verifying_key()
+            .as_bytes(),
+    ));
     principal.allow_plaintext_metadata = true;
     auth.service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
@@ -410,6 +425,9 @@ async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
         Arc::new(AcceptPushkin) as Arc<dyn Pushkin>,
     )]));
     let mut state = AppState::new(Arc::new(registry));
+    state.notify_nonce_store = Some(Arc::new(floria::nonce_store::NonceStore::memory(
+        std::time::Duration::from_secs(300),
+    )));
     state.notify_auth = auth;
     state.notify_retry_queue = Some(Arc::new(
         floria::retry_queue::RetryQueue::postgres(
@@ -421,7 +439,7 @@ async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
         .await
         .unwrap(),
     ));
-    state.registrations = Arc::new(test_registration_directory_for_device(opt_in));
+    state.registrations = Arc::new(test_registration_directory_for_device(opt_in).await);
     salvo::Service::new(build_router(Arc::new(state)))
 }
 
@@ -465,19 +483,7 @@ async fn notify_blind_profile_rejects_plaintext_sender_actor_display_name() {
             .clone(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -508,19 +514,7 @@ async fn notify_blind_profile_rejects_plaintext_content_body() {
             .clone(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -550,19 +544,7 @@ async fn notify_visible_profile_accepts_plaintext_metadata() {
         .clone(),
     );
 
-    let response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -590,19 +572,7 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
     );
 
     body["devices"][0]["device_id"] = json!("ak:device:0196419b-0000-7000-8000-000000000a12");
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -638,19 +608,7 @@ async fn notify_visible_profile_rejects_product_private_content_body() {
         .clone(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -672,19 +630,7 @@ async fn notify_blind_profile_accepts_pure_blind_payload() {
     let service = blind_profile_service().await;
     let body = blind_payload(serde_json::Map::new());
 
-    let response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header("authorization", "Bearer secret-token", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
         .await;
@@ -696,11 +642,11 @@ async fn notify_blind_profile_accepts_pure_blind_payload() {
     );
 }
 
-fn test_registration_directory() -> floria::registrations::RegistrationDirectory {
-    test_registration_directory_for_device(true)
+async fn test_registration_directory() -> floria::registrations::RegistrationDirectory {
+    test_registration_directory_for_device(true).await
 }
 
-fn test_registration_directory_for_device(
+async fn test_registration_directory_for_device(
     opt_in: bool,
 ) -> floria::registrations::RegistrationDirectory {
     let database_url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL")
@@ -729,38 +675,43 @@ fn test_registration_directory_for_device(
     }))
     .unwrap();
     let payload = serde_json::to_string(&record).unwrap();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-    floria::postgres_support::PostgresPool::new(&database_url, "provider test registration").unwrap()
-.with_client(async |client| {
-        // Concurrent tests seed the same registration identity. Serialize only
-        // fixture writes before PostgreSQL checks its two unique indexes.
-        let transaction = client.transaction().await?;
-        transaction.query_one(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&record.registration_id.as_str()],
-        ).await?;
-        transaction.execute(
-"INSERT INTO public.push_devices(id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization) VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",
-&[
-&record.registration_id.as_str(),
-&record.account_id.principal_id.as_str(),
-&record.device_id.as_str(),
-&record.push_gateway,
-&record.push_key.as_str(),
-&record.app_id,
-&payload,
-&authorization
-],
-).await?;
-        transaction.commit().await?;
-        Ok(())
-    })
-.unwrap();
-    })
-.join()
-.expect("provider registration fixture panicked")
-    });
+    let pool =
+        floria::postgres_support::PostgresPool::new(&database_url, "provider test registration")
+            .unwrap();
+    let mut lease = pool.acquire().await.unwrap();
+    lease
+        .with_client(async |client| {
+            // Serialize fixture writes before PostgreSQL checks both unique indexes.
+            let transaction = client.transaction().await?;
+            transaction
+                .query_one(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    &[&record.registration_id.as_str()],
+                )
+                .await?;
+            transaction
+                .execute(
+                    "INSERT INTO public.push_devices
+                (id,actor_id,device_id,push_gateway,push_key,app_id,payload,device_authorization)
+             VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb)
+             ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",
+                    &[
+                        &record.registration_id.as_str(),
+                        &record.account_id.principal_id.as_str(),
+                        &record.device_id.as_str(),
+                        &record.push_gateway,
+                        &record.push_key.as_str(),
+                        &record.app_id,
+                        &payload,
+                        &authorization,
+                    ],
+                )
+                .await?;
+            transaction.commit().await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     floria::registrations::RegistrationDirectory::new(&std::collections::BTreeMap::from([(
         source,
         floria::registrations::RegistrationSourceConfig {

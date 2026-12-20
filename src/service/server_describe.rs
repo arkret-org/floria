@@ -296,11 +296,10 @@ pub(super) fn describe_supported_profiles(auth: &NotifyAuthConfig) -> Vec<&'stat
 }
 
 pub(super) fn describe_plaintext_visibility(auth: &NotifyAuthConfig) -> &'static str {
-    if !auth.plaintext_metadata_service_ids.is_empty()
-        || auth
-            .service_principals
-            .values()
-            .any(|principal| principal.allow_plaintext_metadata)
+    if auth
+        .service_principals
+        .values()
+        .any(|principal| principal.allow_plaintext_metadata)
     {
         "service-gated"
     } else {
@@ -308,42 +307,8 @@ pub(super) fn describe_plaintext_visibility(auth: &NotifyAuthConfig) -> &'static
     }
 }
 
-pub(super) fn describe_auth_modes(auth: &NotifyAuthConfig) -> Vec<&'static str> {
-    if !auth.enabled() {
-        return vec!["anonymous"];
-    }
-
-    let mut modes = Vec::new();
-    if !auth.production_mode
-        && (!auth.bearer_tokens.is_empty()
-            || !auth.bearer_token_hashes.is_empty()
-            || auth.service_principals.values().any(|principal| {
-                !principal.bearer_tokens.is_empty() || !principal.bearer_token_hashes.is_empty()
-            }))
-    {
-        modes.push("bearer");
-    }
-    if auth.require_message_signatures
-        || auth.service_principals.values().any(|principal| {
-            principal.signature_verification_method.is_some()
-                && principal.signature_public_key_hex.is_some()
-        })
-    {
-        modes.push("http-message-signature");
-    }
-    if auth
-        .service_principals
-        .values()
-        .any(|principal| principal.require_mtls)
-    {
-        modes.push("mtls");
-    }
-    if !auth.trusted_service_ids.is_empty() || auth.gateway_service_did.is_some() {
-        modes.push("service-id");
-    }
-    modes.sort_unstable();
-    modes.dedup();
-    modes
+pub(super) fn describe_auth_modes(_auth: &NotifyAuthConfig) -> Vec<&'static str> {
+    vec!["http-message-signature"]
 }
 
 pub(super) fn describe_rate_limit_scopes(

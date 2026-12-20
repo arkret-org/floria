@@ -22,23 +22,15 @@ http {
   // deployment_profiles "ak.profile.high_security_organization.v1"
   // pq_hybrid_tls_probe "x25519mlkem768"
   notify_auth {
-    // Basic bearer profile:
-    // bearer_tokens "replace-me"
-    // bearer_token_hashes "sha256:<hex-digest>"
-    // trusted_service_ids "ak:did_core:web:sync.example.com"
-    // plaintext_metadata_service_ids "ak:did_core:web:sync.example.com"
     // gateway_service_did "did:webvh:zQ3shGatewayScid:push.example.com"
     //
     // Stronger production profile requires a complete gateway_service_resolution
     // block with method-native evidence matching gateway_service_did.
     // production_mode #true
-    // require_message_signatures #true
     // service_principals {
     //   "ak:did_core:web:sync.example.com" {
     //     service_kind "station"
     //     allow_plaintext_metadata #true
-    //     // bearer_tokens is non-production only; production_mode rejects it.
-    //     bearer_token_hashes "sha256:<hex-digest>"
     //     signature_verification_method "did:web:sync.example.com#push"
     //     signature_public_key_hex "replace-with-ed25519-public-key-hex"
     //     service_endpoint "https://push.example.com/_arkret/edge/push/notify"
@@ -335,7 +327,7 @@ apps {
   // Example Custom URL pushkin (HMAC / Bearer / mTLS to an operator endpoint)
   // com.example.custom {
   //   type "custom"
-  //   url "https://hooks.example.com/notify/{push_key}"
+  //   url "https://hooks.example.com/notify"
   //   // auth "bearer"
   //   // bearer_token "replace-me"
   //   // auth "hmac"

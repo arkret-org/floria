@@ -106,10 +106,7 @@ impl RegistrationHandoffStore {
             )),
             encryption_master_key: config.encryption_key()?,
         };
-        let schema_store = store.clone();
-        tokio::task::spawn_blocking(move || schema_store.ensure_schema())
-            .await
-            .context("registration handoff schema task failed")??;
+        store.ensure_schema().await?;
         Ok(Some(store))
     }
 
@@ -134,7 +131,9 @@ impl RegistrationHandoffStore {
         }
     }
 
-    fn ensure_schema(&self) -> Result<()> {
+    async fn ensure_schema(&self) -> Result<()> {
+        use sha2::Digest as _;
+        let index = hex::encode(sha2::Sha256::digest(self.table.as_sql().as_bytes()));
         let statement = format!(
             "CREATE TABLE IF NOT EXISTS {table} (\
                 source_station_id TEXT NOT NULL,\
@@ -149,26 +148,32 @@ impl RegistrationHandoffStore {
                 successor_registration_id TEXT NULL,\
                 stored_at TEXT NOT NULL,\
                 PRIMARY KEY (source_station_id, registration_id)\
-            )",
+            ); CREATE INDEX IF NOT EXISTS floria_active_{index} ON {table} (source_station_id,push_target_id,device_id,registration_id) WHERE state='active';",
+            index = &index[..24],
             table = self.table.as_sql(),
         );
-        self.pool.with_client(async |client| {
-            let transaction = client.transaction().await?;
-            // IF NOT EXISTS does not serialize concurrent catalog insertion.
-            let schema_lock = format!("floria.registration_handoff.schema:{}", self.table.as_sql());
-            transaction
-                .query_one(
-                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                    &[&schema_lock],
-                )
-                .await?;
-            transaction
-                .batch_execute(&statement)
-                .await
-                .context("failed to initialize registration handoff table")?;
-            transaction.commit().await?;
-            Ok(())
-        })
+        self.pool
+            .acquire()
+            .await?
+            .with_client(async |client| {
+                let transaction = client.transaction().await?;
+                // IF NOT EXISTS does not serialize concurrent catalog insertion.
+                let schema_lock =
+                    format!("floria.registration_handoff.schema:{}", self.table.as_sql());
+                transaction
+                    .query_one(
+                        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                        &[&schema_lock],
+                    )
+                    .await?;
+                transaction
+                    .batch_execute(&statement)
+                    .await
+                    .context("failed to initialize registration handoff table")?;
+                transaction.commit().await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn apply(
@@ -183,29 +188,7 @@ impl RegistrationHandoffStore {
         request.validate().map_err(|error| {
             ApplyRegistrationError::Storage(anyhow::anyhow!("invalid handoff request: {error}"))
         })?;
-        let store = self.clone();
-        tokio::task::spawn_blocking(move || store.apply_blocking(&source, &request))
-            .await
-            .context("registration handoff task failed")?
-    }
-
-    pub async fn resolve(
-        &self,
-        source: &DidCoreId,
-        target: &arkret_wire::PushTargetId,
-        device: &arkret_wire::DeviceId,
-        gateway_url: &str,
-    ) -> Result<Option<PushRegistrationRecord>> {
-        let store = self.clone();
-        let source = source.clone();
-        let target = target.clone();
-        let device = device.clone();
-        let gateway_url = gateway_url.to_owned();
-        tokio::task::spawn_blocking(move || {
-            store.resolve_blocking(&source, &target, &device, &gateway_url)
-        })
-        .await
-        .context("registration handoff lookup task failed")?
+        self.apply_transaction(&source, &request).await
     }
 
     /// Permanently suppress a provider route that the provider has rejected.
@@ -219,119 +202,137 @@ impl RegistrationHandoffStore {
         source: &DidCoreId,
         registration: &PushRegistrationRecord,
     ) -> Result<()> {
-        let store = self.clone();
-        let source = source.clone();
-        let registration_id = registration.registration_id.as_str().to_owned();
-        let target = registration.push_target_id.clone();
-        let device = registration.device_id.clone();
-        tokio::task::spawn_blocking(move || {
-            store.terminalize_provider_invalidation_blocking(
-                &source,
-                &registration_id,
-                &target,
-                &device,
-            )
-        })
+        self.invalidate_route(
+            source,
+            registration.registration_id.as_str(),
+            &registration.push_target_id,
+            &registration.device_id,
+        )
         .await
-        .context("registration invalidation task failed")?
     }
 
-    fn resolve_blocking(
+    pub async fn resolve(
         &self,
         source: &DidCoreId,
         target: &arkret_wire::PushTargetId,
         device: &arkret_wire::DeviceId,
         gateway_url: &str,
     ) -> Result<Option<PushRegistrationRecord>> {
-        self.pool.with_serializable_client(async |client| {
-            let mut transaction = client
-                .build_transaction()
-                .isolation_level(postgres::IsolationLevel::Serializable)
-                .start().await?;
-            let rows = transaction.query(
-                &format!(
-                    "SELECT registration_id,route_ciphertext FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND device_id=$3 AND successor_registration_id IS NULL FOR UPDATE",
-                    table = self.table.as_sql(),
-                ),
-                &[&source.as_str(), &target.as_str(), &device.as_str()],
-            ).await?;
-            let at = arkret_canonical::Timestamp::now();
-            let mut selected = None;
-            for row in rows {
-                let registration_id: String = row.get(0);
-                let ciphertext: Option<String> = row.get(1);
-                let ciphertext = ciphertext
-                    .ok_or_else(|| anyhow::anyhow!("active handoff has no provider route"))?;
-                let route = self.open_route(source, &registration_id, &ciphertext)?;
-                if route.expires_at.is_some_and(|expires_at| at >= expires_at) {
-                    tombstone_route(
-                        &mut transaction,
-                        self.table.as_sql(),
-                        source,
-                        &registration_id,
-                        target,
-                        device,
-                        at,
-                    ).await?;
-                    continue;
-                }
-                let registration = PushRegistrationRecord {
-                    registration_id: arkret_wire::OpaqueLocalId::new(registration_id)
-                        .map_err(anyhow::Error::msg)?,
-                    // This transient adapter value exists only because provider
-                    // drivers currently consume the shared-deployment record.
-                    // It is never persisted and carries no user Account authority.
-                    account_id: arkret_wire::AccountId::new(source.clone(), source.clone()),
-                    device_id: device.clone(),
-                    push_gateway: gateway_url.to_owned(),
-                    push_key: route.push_key,
-                    platform: route.platform,
-                    app_id: route.app_id.clone(),
-                    visible_notification_opt_in: route.visible_notification_opt_in,
-                    push_route_id: route.app_id.unwrap_or_default(),
-                    push_target_id: target.clone(),
-                    salt_epoch_id: "public-gateway-handoff-v1".to_owned(),
-                    expires_at: route.expires_at,
-                    retained_push_targets: Vec::new(),
-                };
-                if selected.replace(registration).is_some() {
-                    bail!("ambiguous active handoff for push target/device");
-                }
-            }
-            transaction.commit().await?;
-            Ok(selected)
-        })
+        Ok(self
+            .resolve_many(source, target, std::slice::from_ref(device), gateway_url)
+            .await?
+            .pop()
+            .flatten())
     }
 
-    fn terminalize_provider_invalidation_blocking(
+    pub(crate) async fn resolve_many(
+        &self,
+        source: &DidCoreId,
+        target: &arkret_wire::PushTargetId,
+        devices: &[arkret_wire::DeviceId],
+        gateway_url: &str,
+    ) -> Result<Vec<Option<PushRegistrationRecord>>> {
+        let ids: Vec<&str> = devices.iter().map(|id| id.as_str()).collect();
+
+        crate::postgres_support::retry_serializable(|| async {
+            self.pool.acquire().await?.with_client(async |client| {
+                let mut transaction = client
+                    .build_transaction()
+                    .isolation_level(tokio_postgres::IsolationLevel::Serializable)
+                    .start().await?;
+                let rows = transaction.query(
+                    &format!(
+                        "SELECT registration_id,route_ciphertext,device_id FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND device_id=ANY($3::text[]) AND successor_registration_id IS NULL ORDER BY device_id,registration_id FOR UPDATE",
+                        table = self.table.as_sql(),
+                    ),
+                    &[&source.as_str(), &target.as_str(), &ids],
+                ).await?;
+                let at = arkret_canonical::Timestamp::now();
+                let mut selected = std::collections::BTreeMap::new();
+                for row in rows {
+                    let device = &arkret_wire::DeviceId::new(row.get::<_, String>(2))?;
+                    let registration_id: String = row.get(0);
+                    let ciphertext: Option<String> = row.get(1);
+                    let ciphertext = ciphertext
+                        .ok_or_else(|| anyhow::anyhow!("active handoff has no provider route"))?;
+                    let route = self.open_route(source, &registration_id, &ciphertext)?;
+                    if route.expires_at.is_some_and(|expires_at| at >= expires_at) {
+                        tombstone_route(
+                            &mut transaction,
+                            self.table.as_sql(),
+                            source,
+                            &registration_id,
+                            target,
+                            device,
+                            at,
+                        ).await?;
+                        continue;
+                    }
+                    let registration = PushRegistrationRecord {
+                        registration_id: arkret_wire::OpaqueLocalId::new(registration_id)
+                            .map_err(anyhow::Error::msg)?,
+                        // This transient adapter value exists only because provider
+                        // drivers currently consume the shared-deployment record.
+                        // It is never persisted and carries no user Account authority.
+                        account_id: arkret_wire::AccountId::new(source.clone(), source.clone()),
+                        device_id: device.clone(),
+                        push_gateway: gateway_url.to_owned(),
+                        push_key: route.push_key,
+                        platform: route.platform,
+                        app_id: route.app_id.clone(),
+                        visible_notification_opt_in: route.visible_notification_opt_in,
+                        push_route_id: route.app_id.unwrap_or_default(),
+                        push_target_id: target.clone(),
+                        salt_epoch_id: "public-gateway-handoff-v1".to_owned(),
+                        expires_at: route.expires_at,
+                        retained_push_targets: Vec::new(),
+                    };
+                    if selected.insert(registration.device_id.clone(),registration).is_some() {
+                        bail!("ambiguous active handoff for push target/device");
+                    }
+                }
+                transaction.commit().await?;
+                Ok(devices.iter().map(|id|selected.get(id).cloned()).collect())
+            }).await
+        }).await
+    }
+
+    async fn invalidate_route(
         &self,
         source: &DidCoreId,
         registration_id: &str,
         target: &arkret_wire::PushTargetId,
         device: &arkret_wire::DeviceId,
     ) -> Result<()> {
-        self.pool.with_serializable_client(async |client| {
-            let mut transaction = client
-                .build_transaction()
-                .isolation_level(postgres::IsolationLevel::Serializable)
-                .start()
-                .await?;
-            tombstone_route(
-                &mut transaction,
-                self.table.as_sql(),
-                source,
-                registration_id,
-                target,
-                device,
-                arkret_canonical::Timestamp::now(),
-            )
-            .await?;
-            transaction.commit().await?;
-            Ok(())
+        crate::postgres_support::retry_serializable(|| async {
+            self.pool
+                .acquire()
+                .await?
+                .with_client(async |client| {
+                    let mut transaction = client
+                        .build_transaction()
+                        .isolation_level(tokio_postgres::IsolationLevel::Serializable)
+                        .start()
+                        .await?;
+                    tombstone_route(
+                        &mut transaction,
+                        self.table.as_sql(),
+                        source,
+                        registration_id,
+                        target,
+                        device,
+                        arkret_canonical::Timestamp::now(),
+                    )
+                    .await?;
+                    transaction.commit().await?;
+                    Ok(())
+                })
+                .await
         })
+        .await
     }
 
-    fn apply_blocking(
+    async fn apply_transaction(
         &self,
         source: &DidCoreId,
         request: &PushRegistrationHandoffRequestBody,
@@ -339,11 +340,11 @@ impl RegistrationHandoffStore {
         let request_digest = request.request_digest().map_err(|error| {
             ApplyRegistrationError::Storage(anyhow::anyhow!("failed to digest handoff: {error}"))
         })?;
-        self.pool
-            .with_serializable_client(async |client| {
+        crate::postgres_support::retry_serializable(|| async {
+            self.pool.acquire().await?.with_client(async |client| {
                 let mut transaction = client
                     .build_transaction()
-                    .isolation_level(postgres::IsolationLevel::Serializable)
+                    .isolation_level(tokio_postgres::IsolationLevel::Serializable)
                     .start().await?;
                 let route_lock_key = advisory_lock_key(
                     "route",
@@ -516,7 +517,8 @@ impl RegistrationHandoffStore {
                 ).await?;
                 transaction.commit().await?;
                 Ok(PushRegistrationHandoffResponseBody { receipt })
-            })
+            }).await
+        }).await
             .map_err(|error| {
                 if error.downcast_ref::<ConflictMarker>().is_some() {
                     ApplyRegistrationError::Conflict
@@ -707,446 +709,4 @@ async fn tombstone_route(
 struct ConflictMarker;
 
 #[cfg(test)]
-mod tests {
-    use arkret_signatures::{PublicKeyMaterial, verify_ed25519_detached_jws_payload_proof};
-
-    use super::*;
-
-    fn source(value: &str) -> DidCoreId {
-        arkret_wire::project_did_to_core_id(&arkret_wire::Did::new(value).unwrap()).unwrap()
-    }
-
-    fn store() -> RegistrationHandoffStore {
-        RegistrationHandoffStore {
-            pool: PostgresPool::new("postgres://localhost/floria", "unused test pool").unwrap(),
-            table: SqlTableName::parse("handoff_test", "test").unwrap(),
-            gateway_id: source("did:web:gateway.example"),
-            verification_method: DidUrl::new("did:web:gateway.example#receipt").unwrap(),
-            signing_key: Arc::new(ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])),
-            encryption_master_key: [11_u8; 32],
-        }
-    }
-
-    fn active_request() -> PushRegistrationHandoffRequestBody {
-        serde_json::from_value(serde_json::json!({
-            "registration_id": "registration_0123456789abcdef",
-            "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-            "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-            "state": "active",
-            "push_key": "provider-secret",
-            "platform": "apns",
-            "app_id": "org.arkret.fixture",
-            "visible_notification_opted_in": false
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn receipt_signs_the_sdk_owned_binding() {
-        let store = store();
-        let request = active_request();
-        let source = source("did:web:station.example");
-        let receipt = store
-            .build_receipt(&source, &request, request.request_digest().unwrap())
-            .unwrap();
-
-        receipt
-            .validate_for_handoff(&request, &source, &store.gateway_id)
-            .unwrap();
-        verify_ed25519_detached_jws_payload_proof(
-            &receipt.proof,
-            &receipt.proof_binding_bytes().unwrap(),
-            &PublicKeyMaterial::Ed25519Raw {
-                bytes: store.signing_key.verifying_key().to_bytes().to_vec(),
-            },
-        )
-        .unwrap();
-        assert!(
-            !serde_json::to_string(&receipt)
-                .unwrap()
-                .contains("provider-secret")
-        );
-    }
-
-    #[test]
-    fn provider_route_ciphertext_is_bound_to_tenant_and_registration() {
-        let store = store();
-        let source_a = source("did:web:station-a.example");
-        let source_b = source("did:web:station-b.example");
-        let request = active_request();
-        let PushRegistrationHandoffRequestBody::Active {
-            push_key,
-            platform,
-            app_id,
-            visible_notification_opt_in,
-            expires_at,
-            ..
-        } = request
-        else {
-            unreachable!()
-        };
-        let route = EncryptedProviderRoute {
-            push_key,
-            platform,
-            app_id,
-            visible_notification_opt_in,
-            expires_at,
-        };
-        let registration_id = "registration_0123456789abcdef";
-        let sealed = store
-            .seal_route(&source_a, registration_id, &route)
-            .unwrap();
-
-        let opened = store
-            .open_route(&source_a, registration_id, &sealed)
-            .unwrap();
-        assert_eq!(opened.push_key.as_str(), "provider-secret");
-        assert!(
-            store
-                .open_route(&source_b, registration_id, &sealed)
-                .is_err()
-        );
-        assert!(
-            store
-                .open_route(&source_a, "registration_fedcba9876543210", &sealed)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn advisory_lock_keys_are_postgres_text_and_unambiguous() {
-        let first = advisory_lock_key("route", ["ab", "c"]);
-        let second = advisory_lock_key("route", ["a", "bc"]);
-        assert_ne!(first, second);
-        assert!(!first.as_bytes().contains(&0));
-        assert_eq!(first, "route|2:ab|1:c");
-    }
-
-    #[tokio::test]
-    async fn postgres_handoff_is_exactly_replayable_and_terminal() {
-        let postgres_url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
-            .expect("FLORIA_HANDOFF_TEST_DATABASE_URL is required for this PostgreSQL test");
-        let gateway = source("did:web:gateway.example");
-        let mut config = RegistrationHandoffConfig::default();
-        config.postgres_url = Some(postgres_url);
-        config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-        config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-        config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
-        let store = RegistrationHandoffStore::from_config(&config, gateway.clone())
-            .await
-            .unwrap()
-            .unwrap();
-        let source = source(&format!(
-            "did:web:station-{}.example",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let registration_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
-        let request: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": registration_id,
-                "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-                "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
-                "state": "active",
-                "push_key": "provider-secret",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": false
-            }))
-            .unwrap();
-        let first = store
-            .apply(source.clone(), gateway.clone(), request.clone())
-            .await
-            .unwrap();
-        let replay = store
-            .apply(source.clone(), gateway.clone(), request.clone())
-            .await
-            .unwrap();
-        assert_eq!(first, replay);
-        assert_eq!(
-            store
-                .resolve(
-                    &source,
-                    request.push_target_id(),
-                    request.device_id(),
-                    "https://gateway.example/",
-                )
-                .await
-                .unwrap()
-                .unwrap()
-                .push_key
-                .as_str(),
-            "provider-secret"
-        );
-
-        let conflicting: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": registration_id,
-                "push_target_id": request.push_target_id(),
-                "device_id": request.device_id(),
-                "state": "active",
-                "push_key": "different-secret",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": false
-            }))
-            .unwrap();
-        assert!(matches!(
-            store
-                .apply(source.clone(), gateway.clone(), conflicting)
-                .await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
-
-        let revoked: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": registration_id,
-                "push_target_id": request.push_target_id(),
-                "device_id": request.device_id(),
-                "state": "revoked"
-            }))
-            .unwrap();
-        store
-            .apply(source.clone(), gateway.clone(), revoked.clone())
-            .await
-            .unwrap();
-        assert!(
-            store
-                .resolve(
-                    &source,
-                    revoked.push_target_id(),
-                    revoked.device_id(),
-                    "https://gateway.example/",
-                )
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .apply(source.clone(), gateway.clone(), request)
-                .await
-                .unwrap(),
-            first
-        );
-
-        let provider_invalid_request: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
-                "push_target_id": revoked.push_target_id(),
-                "device_id": revoked.device_id(),
-                "state": "active",
-                "push_key": "provider-invalid-secret",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": false
-            }))
-            .unwrap();
-        store
-            .apply(
-                source.clone(),
-                gateway.clone(),
-                provider_invalid_request.clone(),
-            )
-            .await
-            .unwrap();
-        let provider_invalid_registration = store
-            .resolve(
-                &source,
-                provider_invalid_request.push_target_id(),
-                provider_invalid_request.device_id(),
-                "https://gateway.example/",
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        store
-            .terminalize_provider_invalidation(&source, &provider_invalid_registration)
-            .await
-            .unwrap();
-        assert!(
-            store
-                .resolve(
-                    &source,
-                    provider_invalid_request.push_target_id(),
-                    provider_invalid_request.device_id(),
-                    "https://gateway.example/",
-                )
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        let provider_invalid_revoked: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": provider_invalid_request.registration_id(),
-                "push_target_id": provider_invalid_request.push_target_id(),
-                "device_id": provider_invalid_request.device_id(),
-                "state": "revoked"
-            }))
-            .unwrap();
-        let terminal_receipt = store
-            .apply(source, gateway, provider_invalid_revoked.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            terminal_receipt.receipt.state,
-            PushRegistrationHandoffState::Revoked
-        );
-        assert_eq!(
-            terminal_receipt.receipt.request_digest,
-            provider_invalid_revoked.request_digest().unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn postgres_handoff_supersede_and_tenant_isolation() {
-        let postgres_url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
-            .expect("FLORIA_HANDOFF_TEST_DATABASE_URL is required for this PostgreSQL test");
-        let gateway = source("did:web:gateway.example");
-        let mut config = RegistrationHandoffConfig::default();
-        config.postgres_url = Some(postgres_url);
-        config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-        config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-        config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
-        let store = RegistrationHandoffStore::from_config(&config, gateway.clone())
-            .await
-            .unwrap()
-            .unwrap();
-        let source_a = source(&format!(
-            "did:web:station-a-{}.example",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let source_b = source(&format!(
-            "did:web:station-b-{}.example",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let source_c = source(&format!(
-            "did:web:station-c-{}.example",
-            uuid::Uuid::new_v4().simple()
-        ));
-        let predecessor_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
-        let successor_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
-        let target = "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8";
-        let device = "ak:device:01904100-0000-7000-8000-000000000001";
-        let predecessor: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": predecessor_id,
-                "push_target_id": target,
-                "device_id": device,
-                "state": "active",
-                "push_key": "tenant-local-provider-secret",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": false
-            }))
-            .unwrap();
-
-        let receipt_a = store
-            .apply(source_a.clone(), gateway.clone(), predecessor.clone())
-            .await
-            .unwrap();
-        let receipt_b = store
-            .apply(source_b.clone(), gateway.clone(), predecessor.clone())
-            .await
-            .unwrap();
-        assert_eq!(receipt_a.receipt.source_station_id, source_a);
-        assert_eq!(receipt_b.receipt.source_station_id, source_b);
-        assert_ne!(receipt_a.receipt, receipt_b.receipt);
-
-        let successor: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": successor_id,
-                "push_target_id": "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-                "device_id": device,
-                "state": "active",
-                "push_key": "rotated-provider-secret",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": true,
-                "supersedes_registration_id": predecessor.registration_id()
-            }))
-            .unwrap();
-        store
-            .apply(source_a.clone(), gateway.clone(), successor.clone())
-            .await
-            .unwrap();
-        assert_eq!(
-            store
-                .resolve(
-                    &source_a,
-                    successor.push_target_id(),
-                    successor.device_id(),
-                    "https://gateway.example/",
-                )
-                .await
-                .unwrap()
-                .unwrap()
-                .push_key
-                .as_str(),
-            "rotated-provider-secret"
-        );
-        assert_eq!(
-            store
-                .apply(source_a.clone(), gateway.clone(), predecessor.clone())
-                .await
-                .unwrap(),
-            receipt_a
-        );
-        assert_eq!(
-            store
-                .resolve(
-                    &source_b,
-                    predecessor.push_target_id(),
-                    predecessor.device_id(),
-                    "https://gateway.example/",
-                )
-                .await
-                .unwrap()
-                .unwrap()
-                .push_key
-                .as_str(),
-            "tenant-local-provider-secret"
-        );
-
-        let cross_tenant_successor: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
-                "push_target_id": target,
-                "device_id": device,
-                "state": "active",
-                "push_key": "cross-tenant-attempt",
-                "platform": "apns",
-                "app_id": "org.arkret.fixture",
-                "visible_notification_opted_in": false,
-                "supersedes_registration_id": predecessor.registration_id()
-            }))
-            .unwrap();
-        assert!(matches!(
-            store
-                .apply(source_c, gateway.clone(), cross_tenant_successor)
-                .await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
-
-        let wrong_target_revocation: PushRegistrationHandoffRequestBody =
-            serde_json::from_value(serde_json::json!({
-                "registration_id": successor.registration_id(),
-                "push_target_id": "ak:pseudonym:push:lg8aqJ2eJjms1GQpkzloxGn8F802f8RfmfmfsC85eRo",
-                "device_id": device,
-                "state": "revoked"
-            }))
-            .unwrap();
-        assert!(matches!(
-            store
-                .apply(source_a.clone(), gateway.clone(), wrong_target_revocation)
-                .await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
-        assert!(matches!(
-            store
-                .apply(source_a, source("did:web:wrong-gateway.example"), successor,)
-                .await,
-            Err(ApplyRegistrationError::Conflict)
-        ));
-    }
-}
+mod tests;

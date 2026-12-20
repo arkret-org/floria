@@ -42,7 +42,7 @@ click_action {
 ### KDL environment placeholders
 
 floria does not expand shell-style placeholders inside config files. A KDL value
-such as `bearer_tokens "${FLORIA_NOTIFY_TOKEN}"` is passed to validation and
+such as `gateway_service_did "${FLORIA_GATEWAY_DID}"` is passed to validation and
 runtime as the literal string `${FLORIA_NOTIFY_TOKEN}`; YAML behaves the same
 way. The only environment variables read directly by floria are listed in
 [Environment variables](#environment-variables).
@@ -93,18 +93,12 @@ http {
     encryption_key_file "./queue.key"
   }
   notify_auth {
-    bearer_tokens "replace-me"
-    // bearer_token_hashes "sha256:<hex-digest>"
-    trusted_service_ids "ak:did_core:web:sync.example.com"
-    plaintext_metadata_service_ids "ak:did_core:web:sync.example.com"
+    // Every push request must carry a verified HTTP Message Signature. mTLS can add a certificate constraint. Restrict direct gateway access to the trusted proxy.
     gateway_service_did "did:web:push.example.com"
-    // require_message_signatures true
     // production_mode true
     // service_principals {
     //   "ak:did_core:web:sync.example.com" {
     //     allow_plaintext_metadata true
-    //     // bearer_tokens is non-production only; production_mode rejects it.
-    //     bearer_token_hashes "sha256:<hex-digest>"
     //     signature_verification_method "did:web:sync.example.com#push"
     //     signature_public_key_hex "replace-with-ed25519-public-key-hex"
     //     service_endpoint "https://push.example.com/_arkret/edge/push/notify"
@@ -142,20 +136,13 @@ http {
 | `bind_addresses` | string[] | `["127.0.0.1"]` | Addresses to bind the HTTP listener; each entry may be a host/IP or an explicit `host:port` |
 | `port` | u16 | `5000` | HTTP listener port |
 | `public_base_url` | URL | `http://127.0.0.1:5000/` | Externally reachable canonical HTTP/JSON base advertised in ServiceDescribe; production mode requires HTTPS |
-| `notify_auth.bearer_tokens` | string/string[] | — | Allowed bearer service tokens for non-production `/notify`; rejected when `production_mode=true` |
-| `notify_auth.bearer_token_hashes` | string/string[] | — | SHA-256 bearer token digests, optionally prefixed with `sha256:` |
-| `notify_auth.trusted_service_ids` | string/string[] | — | Allowlisted origin service core IDs for `/notify` |
-| `notify_auth.plaintext_metadata_service_ids` | string/string[] | — | Service core IDs allowed to send plaintext metadata fields such as `sender_actor_display_name` and `space_name` |
 | `notify_auth.gateway_service_did` | string | — | Resolvable gateway DID; transport headers carry its core projection |
 | `notify_auth.gateway_service_resolution` | object | — | Complete authenticated method-native Service resolution; required in production and must match the gateway DID and public URL |
-| `notify_auth.require_message_signatures` | bool | `false` | Require HTTP Message Signature verification for configured service principals |
-| `notify_auth.production_mode` | bool | `false` | Reject anonymous/bearer-only `/notify`, require configured signed or mTLS service principals, and reject plaintext notify bearer tokens |
-| `notify_auth.signature_max_skew_seconds` | u64 | `300` | Allowed clock skew when verifying signature `created` / `expires` |
 | `notify_auth.mtls_verified_header` | string | `"x-client-certificate-verified"` | Ingress-provided header used to signal verified mTLS client auth |
 | `notify_auth.mtls_fingerprint_header` | string | `"x-client-certificate-sha256"` | Ingress-provided header carrying the client certificate fingerprint |
 | `notify_auth.mtls_subject_dn_header` | string | `"x-client-certificate-subject"` | Ingress-provided header carrying the client certificate Subject DN |
 | `notify_auth.mtls_subject_alt_names_header` | string | `"x-client-certificate-san"` | Ingress-provided header carrying the comma-joined SAN list |
-| `notify_auth.service_principals` | object | — | Per-service auth profile keyed by origin service core ID; supports bearer fallback, signature key, endpoint binding, plaintext metadata permission, and optional mTLS |
+| `notify_auth.service_principals` | object | — | Per-service auth profile keyed by origin service core ID; requires a signature key and supports, endpoint binding, plaintext metadata permission, and optional mTLS |
 | `registration_handoff` | object | — | Optional public-Gateway handoff store; provider routes are partitioned and encrypted per authenticated Station; URL, both keys, and verification method are required, while table is optional |
 | `internal_auth.bearer_tokens` | string/string[] | — | Internal/operator bearer tokens for `/_floria/internal/*` and `/_floria/admin/push/status/*` |
 | `internal_auth.bearer_token_hashes` | string/string[] | — | SHA-256 internal bearer token digests, optionally prefixed with `sha256:`; when both internal credential lists are empty, internal/operator routes fail closed |
@@ -186,12 +173,10 @@ http {
     gateway_service_did "did:web:push.example.com"
     // Add the complete authenticated gateway_service_resolution evidence block.
     production_mode true
-    require_message_signatures true
     service_principals {
       "ak:did_core:web:sync.example.com" {
         service_kind "station"
         allow_plaintext_metadata true
-        bearer_token_hashes "sha256:<rotated-service-secret-sha256>"
         signature_verification_method "did:web:sync.example.com#push"
         signature_public_key_hex "replace-with-ed25519-public-key-hex"
         service_endpoint "https://push.example.com/_arkret/edge/push/notify"
@@ -211,15 +196,8 @@ http {
 }
 ```
 
-In production, keep `/_arkret/edge/push/notify` behind service-to-service auth, rotate bearer fallback secrets, use HTTP Message Signatures for named service principals, and pair the gateway DID with `/ready` health checks plus shared PostgreSQL receipts for multi-instance deployments.
 
-> **Production-mode requirement (P5)**: do not configure plaintext
-> `bearer_tokens` in production. With `production_mode=true`, floria
-> rejects gateway-wide `notify_auth.bearer_tokens` and per-principal
-> `service_principals.*.bearer_tokens` during config validation.
-> Production callers must satisfy HTTP Message Signature or mTLS; bearer
-> hashes may be kept only as non-production fallback material. Hashes may
-> be specified bare-hex or with a `sha256:` prefix.
+Every push request must carry a verified HTTP Message Signature. mTLS can add a certificate constraint. Restrict direct gateway access to the trusted proxy.
 
 For mTLS-fronted deployments, the gateway expects the TLS-terminating reverse proxy to validate the client certificate against a pinned trust root chain and forward the four `X-Client-Certificate-*` headers above. See [docs/en/reverse-proxy.md](./reverse-proxy.md) for the runbook and `examples/reverse-proxy/` for nginx and Caddy reference configurations.
 

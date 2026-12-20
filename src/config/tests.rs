@@ -233,21 +233,10 @@ fn validate_requires_http_url_for_http_audit_backend() {
 }
 
 #[test]
-fn validate_requires_service_principals_for_required_signatures() {
-    let mut config = Config::default();
-    config.http.notify_auth.require_message_signatures = true;
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("require_message_signatures requires at least one service_principal"));
-}
-
-#[test]
-fn parses_plaintext_metadata_service_ids_and_endpoint_rate_limit() {
+fn parses_endpoint_rate_limit() {
     let config: Config = serde_saphyr::from_str(
         r#"
 http:
-  notify_auth:
-    plaintext_metadata_service_ids: ak:did_core:web:sync.example.com
   notify_rate_limits:
     per_endpoint: 10
 apps: {}
@@ -255,22 +244,8 @@ apps: {}
     )
     .unwrap();
 
-    assert_eq!(
-        config.http.notify_auth.plaintext_metadata_service_ids,
-        vec!["ak:did_core:web:sync.example.com"]
-    );
     assert_eq!(config.http.notify_rate_limits.per_endpoint, Some(10));
 }
-
-#[test]
-fn validate_rejects_malformed_bearer_token_hash() {
-    let mut config = Config::default();
-    config.http.notify_auth.bearer_token_hashes = vec!["not-hex".to_owned()];
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(error.contains("bearer_token_hashes"));
-}
-
 #[test]
 fn validate_rejects_malformed_internal_bearer_token_hash() {
     let mut config = Config::default();
@@ -296,90 +271,6 @@ apps: {}
     assert_eq!(
         config.http.internal_auth.bearer_token_hashes,
         vec!["sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
-    );
-}
-
-#[test]
-fn production_mode_requires_signed_or_mtls_principal() {
-    let mut config = Config::default();
-    config.http.public_base_url = "https://push.example.com/".to_owned();
-    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
-    config.http.notify_auth.production_mode = true;
-    config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    config.http.notify_auth.gateway_service_resolution =
-        Some(crate::test_fixtures::test_gateway_service_resolution());
-    let principal = NotifyServicePrincipalConfig {
-        bearer_tokens: vec!["principal-token".to_owned()],
-        ..Default::default()
-    };
-    config
-        .http
-        .notify_auth
-        .service_principals
-        .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(
-        error.contains("HTTP Message Signature or require_mtls"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
-fn production_mode_rejects_gateway_wide_bearer_tokens() {
-    let mut config = Config::default();
-    config.http.public_base_url = "https://push.example.com/".to_owned();
-    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
-    config.http.notify_auth.production_mode = true;
-    config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    config.http.notify_auth.gateway_service_resolution =
-        Some(crate::test_fixtures::test_gateway_service_resolution());
-    config.http.notify_auth.bearer_tokens = vec!["gateway-token".to_owned()];
-    let principal = NotifyServicePrincipalConfig {
-        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
-        signature_public_key_hex: Some("a".repeat(64)),
-        ..Default::default()
-    };
-    config
-        .http
-        .notify_auth
-        .service_principals
-        .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(
-        error.contains("rejects gateway-wide bearer_tokens"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
-fn production_mode_rejects_plaintext_service_principal_bearer_tokens() {
-    let mut config = Config::default();
-    config.http.public_base_url = "https://push.example.com/".to_owned();
-    config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
-    config.http.notify_auth.production_mode = true;
-    config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    config.http.notify_auth.gateway_service_resolution =
-        Some(crate::test_fixtures::test_gateway_service_resolution());
-    let principal = NotifyServicePrincipalConfig {
-        bearer_tokens: vec!["principal-token".to_owned()],
-        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
-        signature_public_key_hex: Some("d".repeat(64)),
-        ..Default::default()
-    };
-    config
-        .http
-        .notify_auth
-        .service_principals
-        .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
-
-    let error = config.validate().unwrap_err().to_string();
-    assert!(
-        error.contains(
-            "rejects plaintext bearer_tokens on service_principals.ak:did_core:web:sync.example.com"
-        ),
-        "unexpected error: {error}"
     );
 }
 

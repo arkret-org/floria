@@ -151,38 +151,6 @@
         "notify_auth": {
           "additionalProperties": false,
           "properties": {
-            "bearer_token_hashes": {
-              "description": "Plain or `sha256:`-prefixed 32-byte hex digests of bearer tokens.",
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              ]
-            },
-            "bearer_tokens": {
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              ]
-            },
-            "bind_bearer_to_origin_id": {
-              "default": false,
-              "description": "When true, gateway-wide bearer tokens are rejected; the bearer must match a per-principal token for the declared origin_id.",
-              "type": "boolean"
-            },
             "gateway_service_did": {
               "description": "Resolvable DID for this gateway; its stable core is derived for service_id and transport headers.",
               "type": [
@@ -245,34 +213,16 @@
               },
               "type": "object"
             },
-            "plaintext_metadata_service_ids": {
-              "description": "Stable service core ids allowed to send visible notification metadata.",
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              ]
-            },
             "production_mode": {
               "default": false,
-              "description": "When true, refuses to start in profiles that allow anonymous or bearer-only auth without HTTP Message Signature/mTLS.",
+              "description": "Require authenticated gateway resolution at startup.",
               "type": "boolean"
             },
             "replay_window_seconds": {
-              "default": 0,
-              "description": "Retention of the verified signer, key and nonce (minimum 61 seconds) for replay rejection. Must be >0 when require_message_signatures is true or nonce_store.backend=redis.",
+              "default": 300,
+              "description": "Retention of signer, key and nonce. Configured principals require at least 61 seconds.",
               "minimum": 0,
               "type": "integer"
-            },
-            "require_message_signatures": {
-              "default": false,
-              "type": "boolean"
             },
             "service_principals": {
               "additionalProperties": {
@@ -281,32 +231,6 @@
                   "allow_plaintext_metadata": {
                     "default": false,
                     "type": "boolean"
-                  },
-                  "bearer_token_hashes": {
-                    "oneOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": "array"
-                      }
-                    ]
-                  },
-                  "bearer_tokens": {
-                    "oneOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "items": {
-                          "type": "string"
-                        },
-                        "type": "array"
-                      }
-                    ]
                   },
                   "mtls_cert_fingerprints": {
                     "oneOf": [
@@ -374,25 +298,6 @@
               },
               "description": "Per-service authentication profiles keyed by stable service core id.",
               "type": "object"
-            },
-            "signature_max_skew_seconds": {
-              "default": 300,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "trusted_service_ids": {
-              "description": "Allowlisted stable service core ids carried by Source-Service-ID.",
-              "oneOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                }
-              ]
             }
           },
           "type": "object"

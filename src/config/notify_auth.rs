@@ -4,46 +4,23 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::{string_or_vec, validate_bearer_token_hashes};
+use super::string_or_vec;
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotifyAuthConfig {
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub bearer_tokens: Vec<String>,
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub bearer_token_hashes: Vec<String>,
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub trusted_service_ids: Vec<String>,
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub plaintext_metadata_service_ids: Vec<String>,
     /// Resolvable DID for this gateway. Transport headers continue to
     /// carry the derived service core id.
     pub gateway_service_did: Option<String>,
     /// Complete method-native evidence for the gateway Service identity.
     pub gateway_service_resolution: Option<arkret_models_identity::AuthenticatedServiceResolution>,
-    pub require_message_signatures: bool,
-    pub signature_max_skew_seconds: u64,
     pub mtls_verified_header: String,
     pub mtls_fingerprint_header: String,
     pub mtls_subject_dn_header: String,
     pub mtls_subject_alt_names_header: String,
-    /// When true, refuse to accept bearer-only or anonymous notify
-    /// requests; every authenticated caller must satisfy HTTP Message
-    /// Signature or mTLS, and the gateway DID must be configured.
-    /// Also forbids dev-only conveniences (anonymous bypass, bearer
-    /// fallback when no signature is present on a known principal).
+    /// Require authenticated gateway resolution at startup.
     pub production_mode: bool,
-    /// When true, a bearer-only request MUST present a recognised
-    /// origin_id and the gateway will only accept the request
-    /// if that service core id has a configured `service_principal` entry whose
-    /// `bearer_tokens` / `bearer_token_hashes` match. This blocks a
-    /// stolen gateway-wide bearer token from being used to impersonate
-    /// an arbitrary tenant via the Source-Service-ID header.
-    /// Has no effect in `production_mode` (which already disables the
-    /// gateway-wide bearer fallback).
-    pub bind_bearer_to_origin_id: bool,
     #[serde(default)]
     pub service_principals: HashMap<String, NotifyServicePrincipalConfig>,
     pub nonce_store: NotifyNonceStoreConfig,
@@ -52,20 +29,12 @@ pub struct NotifyAuthConfig {
 
 impl fmt::Debug for NotifyAuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bearer_tokens = format!("<redacted:{}>", self.bearer_tokens.len());
         let service_principals = self
             .service_principals
             .keys()
             .map(String::as_str)
             .collect::<Vec<_>>();
         f.debug_struct("NotifyAuthConfig")
-            .field("bearer_tokens", &bearer_tokens)
-            .field("bearer_token_hashes", &self.bearer_token_hashes.len())
-            .field("trusted_service_ids", &self.trusted_service_ids)
-            .field(
-                "plaintext_metadata_service_ids",
-                &self.plaintext_metadata_service_ids,
-            )
             .field("gateway_service_did", &self.gateway_service_did)
             .field(
                 "gateway_service_resolution",
@@ -73,14 +42,6 @@ impl fmt::Debug for NotifyAuthConfig {
                     .gateway_service_resolution
                     .as_ref()
                     .map(|resolution| (&resolution.service_id, &resolution.service_kind)),
-            )
-            .field(
-                "require_message_signatures",
-                &self.require_message_signatures,
-            )
-            .field(
-                "signature_max_skew_seconds",
-                &self.signature_max_skew_seconds,
             )
             .field("mtls_verified_header", &self.mtls_verified_header)
             .field("mtls_fingerprint_header", &self.mtls_fingerprint_header)
@@ -90,7 +51,6 @@ impl fmt::Debug for NotifyAuthConfig {
                 &self.mtls_subject_alt_names_header,
             )
             .field("production_mode", &self.production_mode)
-            .field("bind_bearer_to_origin_id", &self.bind_bearer_to_origin_id)
             .field("service_principals", &service_principals)
             .field("nonce_store", &self.nonce_store)
             .field("replay_window_seconds", &self.replay_window_seconds)
@@ -116,16 +76,7 @@ impl NotifyAuthConfig {
     }
 
     pub fn enabled(&self) -> bool {
-        !self.bearer_tokens.is_empty()
-            || !self.bearer_token_hashes.is_empty()
-            || !self.trusted_service_ids.is_empty()
-            || !self.service_principals.is_empty()
-            || self.gateway_service_did.is_some()
-            || self.require_message_signatures
-    }
-
-    pub fn signature_max_skew_seconds(&self) -> u64 {
-        self.signature_max_skew_seconds.max(1)
+        !self.service_principals.is_empty() && self.gateway_service_did.is_some()
     }
 
     pub fn mtls_verified_header(&self) -> &str {
@@ -166,19 +117,6 @@ impl NotifyAuthConfig {
 
     pub fn validate(&self) -> Result<()> {
         self.gateway_service_core_id()?;
-        for (field, ids) in [
-            ("trusted_service_ids", &self.trusted_service_ids),
-            (
-                "plaintext_metadata_service_ids",
-                &self.plaintext_metadata_service_ids,
-            ),
-        ] {
-            for service_id in ids {
-                arkret_wire::DidCoreId::new(service_id.clone()).with_context(|| {
-                    format!("http.notify_auth.{field} entries must be service core ids")
-                })?;
-            }
-        }
         if let Some(resolution) = &self.gateway_service_resolution {
             let gateway_service_id = self.gateway_service_core_id()?.ok_or_else(|| {
                 anyhow::anyhow!(
@@ -201,24 +139,17 @@ impl NotifyAuthConfig {
                 );
             }
         }
-        if self.require_message_signatures && self.service_principals.is_empty() {
-            bail!(
-                "http.notify_auth.require_message_signatures requires at least one service_principal"
-            );
-        }
-        validate_bearer_token_hashes(
-            "http.notify_auth.bearer_token_hashes",
-            &self.bearer_token_hashes,
-        )?;
         for (did, principal) in &self.service_principals {
             arkret_wire::DidCoreId::new(did.clone()).with_context(
                 || "http.notify_auth.service_principals keys must be service core ids",
             )?;
             principal.validate(did)?;
         }
-        if self.require_message_signatures && self.replay_window_seconds == 0 {
+        if !self.service_principals.is_empty()
+            && (!self.enabled() || self.replay_window_seconds < 61)
+        {
             bail!(
-                "http.notify_auth.require_message_signatures requires http.notify_auth.replay_window_seconds > 0"
+                "signed service principals require gateway_service_did and replay_window_seconds >= 61"
             );
         }
         self.nonce_store.validate(self.replay_window_seconds)?;
@@ -250,18 +181,6 @@ impl NotifyAuthConfig {
             );
         }
         for (did, principal) in &self.service_principals {
-            let has_signature = principal.signature_verification_method.is_some()
-                && principal.signature_public_key_hex.is_some();
-            if !has_signature && !principal.require_mtls {
-                bail!(
-                    "http.notify_auth.production_mode requires service_principals.{did} to set HTTP Message Signature or require_mtls"
-                );
-            }
-            if !principal.bearer_tokens.is_empty() {
-                bail!(
-                    "http.notify_auth.production_mode rejects plaintext bearer_tokens on service_principals.{did}; production callers must use HTTP Message Signature or mTLS"
-                );
-            }
             if principal.allow_plaintext_metadata {
                 let kind = principal
                     .service_kind
@@ -280,11 +199,6 @@ impl NotifyAuthConfig {
                 }
             }
         }
-        if !self.bearer_tokens.is_empty() || !self.bearer_token_hashes.is_empty() {
-            bail!(
-                "http.notify_auth.production_mode rejects gateway-wide bearer_tokens; configure per-principal credentials instead"
-            );
-        }
         Ok(())
     }
 }
@@ -302,23 +216,16 @@ pub fn is_plaintext_eligible_service_kind(kind: &str) -> bool {
 impl Default for NotifyAuthConfig {
     fn default() -> Self {
         Self {
-            bearer_tokens: Vec::new(),
-            bearer_token_hashes: Vec::new(),
-            trusted_service_ids: Vec::new(),
-            plaintext_metadata_service_ids: Vec::new(),
             gateway_service_did: None,
             gateway_service_resolution: None,
-            require_message_signatures: false,
-            signature_max_skew_seconds: 300,
             mtls_verified_header: "x-client-certificate-verified".to_owned(),
             mtls_fingerprint_header: "x-client-certificate-sha256".to_owned(),
             mtls_subject_dn_header: "x-client-certificate-subject".to_owned(),
             mtls_subject_alt_names_header: "x-client-certificate-san".to_owned(),
             production_mode: false,
-            bind_bearer_to_origin_id: false,
             service_principals: HashMap::new(),
             nonce_store: NotifyNonceStoreConfig::default(),
-            replay_window_seconds: 0,
+            replay_window_seconds: 300,
         }
     }
 }
@@ -400,10 +307,6 @@ impl NotifyNonceStoreConfig {
 pub struct NotifyServicePrincipalConfig {
     pub service_kind: Option<String>,
     pub allow_plaintext_metadata: bool,
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub bearer_tokens: Vec<String>,
-    #[serde(default, deserialize_with = "string_or_vec")]
-    pub bearer_token_hashes: Vec<String>,
     pub signature_verification_method: Option<String>,
     pub signature_public_key_hex: Option<String>,
     pub require_mtls: bool,
@@ -427,12 +330,9 @@ pub struct NotifyServicePrincipalConfig {
 
 impl fmt::Debug for NotifyServicePrincipalConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let bearer_tokens = format!("<redacted:{}>", self.bearer_tokens.len());
         f.debug_struct("NotifyServicePrincipalConfig")
             .field("service_kind", &self.service_kind)
             .field("allow_plaintext_metadata", &self.allow_plaintext_metadata)
-            .field("bearer_tokens", &bearer_tokens)
-            .field("bearer_token_hashes", &self.bearer_token_hashes.len())
             .field(
                 "signature_verification_method",
                 &self.signature_verification_method,
@@ -452,8 +352,6 @@ impl Default for NotifyServicePrincipalConfig {
         Self {
             service_kind: None,
             allow_plaintext_metadata: false,
-            bearer_tokens: Vec::new(),
-            bearer_token_hashes: Vec::new(),
             signature_verification_method: None,
             signature_public_key_hex: None,
             require_mtls: false,
@@ -483,10 +381,9 @@ impl NotifyServicePrincipalConfig {
                     );
                 }
             }
-            (None, None) => {}
             _ => {
                 bail!(
-                    "http.notify_auth.service_principals.{did} must set both signature_verification_method and signature_public_key_hex or neither"
+                    "http.notify_auth.service_principals.{did} must set both signature_verification_method and signature_public_key_hex"
                 );
             }
         }
@@ -500,10 +397,6 @@ impl NotifyServicePrincipalConfig {
                 "http.notify_auth.service_principals.{did}.mtls_cert_fingerprints must not contain empty values"
             );
         }
-        validate_bearer_token_hashes(
-            &format!("http.notify_auth.service_principals.{did}.bearer_token_hashes"),
-            &self.bearer_token_hashes,
-        )?;
         Ok(())
     }
 }

@@ -39,8 +39,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     } else {
         "development"
     };
-    let secret_manager_in_use =
-        !auth.bearer_tokens.is_empty() || !auth.bearer_token_hashes.is_empty();
+    let secret_manager_in_use = false;
     let rate_limit_enabled = state.notify_rate_limiter.is_some();
 
     let mut warnings: Vec<String> = Vec::new();
@@ -126,10 +125,8 @@ pub(super) async fn ready(depot: &mut Depot, res: &mut Response) {
     .await;
 }
 
-fn ready_response(state: &AppState, res: &mut Response) {
-    if let Some(deduplicator) = state.notify_retry_queue.as_ref()
-        && let Err(error) = deduplicator.ready()
-    {
+fn ready_response(state: &AppState, res: &mut Response, pg: Result<(), String>) {
+    if let Err(error) = pg {
         tracing::warn!(error = %error, "readiness check failed");
         res.status_code(StatusCode::SERVICE_UNAVAILABLE);
         res.render(Text::Plain("not ready"));
@@ -171,7 +168,7 @@ pub(super) async fn readyz(depot: &mut Depot, res: &mut Response) {
     .await;
 }
 
-fn readyz_response(state: &AppState, res: &mut Response) {
+fn readyz_response(state: &AppState, res: &mut Response, pg: Result<(), String>) {
     let provider_names = state.registry.provider_names();
     let provider_registry_ok = !provider_names.is_empty();
     let mut dependency_checks = Vec::new();
@@ -200,11 +197,7 @@ fn readyz_response(state: &AppState, res: &mut Response) {
     dependency_checks.push(check);
 
     let (check, ok) = match state.notify_retry_queue.as_ref() {
-        Some(retry_queue) => dependency_check(
-            "notify_retry_queue",
-            retry_queue.backend_name(),
-            retry_queue.ready(),
-        ),
+        Some(retry_queue) => dependency_check("notify_retry_queue", retry_queue.backend_name(), pg),
         None => disabled_dependency_check("notify_retry_queue"),
     };
     dependencies_ok &= ok;
@@ -335,14 +328,21 @@ fn dependency_check(
 async fn run_readiness(
     state: Arc<AppState>,
     response: &mut Response,
-    check: fn(&AppState, &mut Response),
+    check: fn(&AppState, &mut Response, Result<(), String>),
     unavailable: fn(&mut Response),
 ) {
-    let operation = tokio::task::spawn_blocking(move || {
-        let mut response = Response::new();
-        check(&state, &mut response);
-        response
-    });
+    let operation = async move {
+        let pg = match state.notify_retry_queue.as_ref() {
+            Some(queue) => queue.ready().await,
+            None => Ok(()),
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut response = Response::new();
+            check(&state, &mut response, pg);
+            response
+        })
+        .await
+    };
     match tokio::time::timeout(std::time::Duration::from_secs(5), operation).await {
         Ok(Ok(result)) => *response = result,
         _ => {

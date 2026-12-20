@@ -58,12 +58,7 @@ CA bundle 直接当成信任池。
 - **SAN 提取**：nginx 通过 `$ssl_client_s_dn` 暴露 Subject DN，但
   不会原生地把 SAN 列表拼成单个字符串。请用 `njs`、`lua` 或上游过滤
   器把 SAN 列表拼接为逗号分隔后再转发。
-- **production_mode 联动**：开启
-  `http.notify_auth.production_mode = true` 后，每一个 principal 都
-  必须通过 HTTP Message Signature **或** mTLS 完成认证，并且配置中
-  的明文 notify bearer token 会被拒绝。配合本代理方案后，绕过代理的
-  请求即使到达 gateway 也无法伪造已验证的 mTLS 上下文 —— 因为指纹、
-  DN、SAN 都不会与 principal allowlist 匹配。
+- 推送请求必须通过 HTTP 消息签名校验。可附加 mTLS 证书约束，网关端口只允许受信任代理访问。
 - **自定义 header 名**：若代理使用非默认 header 名，请在 floria 配
   置 `http.notify_auth.mtls_verified_header` /
   `mtls_fingerprint_header` / `mtls_subject_dn_header` /

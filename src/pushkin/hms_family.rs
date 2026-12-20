@@ -195,7 +195,7 @@ impl HmsPushkin {
         &self,
         device: &PushRegistrationRecord,
         payload: AndroidNotificationPayload,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         // The client-credentials grant is deliberately not routed
         // through the transport: token calls take no connection permit
         // and are not counted by the send instruments.
@@ -225,12 +225,7 @@ impl HmsPushkin {
             )
             .await?;
 
-        self.handle_response(
-            response.status,
-            response.retry_after,
-            &response.body,
-            device,
-        )
+        self.handle_response(response.status, response.retry_after, &response.body)
     }
 
     fn handle_response(
@@ -238,15 +233,13 @@ impl HmsPushkin {
         status: StatusCode,
         retry_after: Option<Duration>,
         body: &str,
-        device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         handle_response(
             self.vendor.display(),
             HMS_RETRY_DELAY_BASE_SECS,
             status,
             retry_after,
             body,
-            device,
         )
     }
 }
@@ -266,7 +259,7 @@ impl Pushkin for HmsPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         let display = self.vendor.display();
@@ -280,7 +273,7 @@ impl Pushkin for HmsPushkin {
             context.allow_plaintext_metadata && device.visible_notification_opt_in(),
             self.config.send_badge_counts,
         ) else {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
         oem_family::dispatch_with_retries(
@@ -425,8 +418,7 @@ fn handle_response(
     status: StatusCode,
     retry_after: Option<std::time::Duration>,
     body: &str,
-    device: &PushRegistrationRecord,
-) -> Result<Vec<String>, DispatchError> {
+) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
     match status.as_u16() {
         429 => Err(DispatchError::temporary(
             error_message(provider, body, status),
@@ -437,13 +429,15 @@ fn handle_response(
             retry_after,
         )),
         200..=299 => match serde_json::from_str::<HmsSendResponse>(body) {
-            Ok(response) if is_success_code(&response.code) => Ok(vec![]),
+            Ok(response) if is_success_code(&response.code) => {
+                Ok(crate::pushkin::DispatchOutcome::Accepted)
+            }
             Ok(response) if response.code.trim().is_empty() => Err(DispatchError::temporary(
                 "missing provider acknowledgement code",
                 retry_after,
             )),
             Ok(response) if response.is_invalid_token() => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
             }
             Ok(response) => Err(DispatchError::remote(format!(
                 "{provider} rejected request: {} {}",
@@ -456,7 +450,7 @@ fn handle_response(
             )),
         },
         _ if looks_like_invalid_token(body) => {
-            Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+            Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
         }
         _ => Err(DispatchError::remote(error_message(provider, body, status))),
     }
@@ -613,11 +607,10 @@ mod tests {
     #[test]
     fn ambiguous_acknowledgement_is_retryable() {
         let adapter = pushkin(HmsVendor::Huawei, "com.example.huawei");
-        let device = device("com.example.huawei", "hw-token");
         let delay = std::time::Duration::from_secs(7);
         for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
             let error = adapter
-                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .handle_response(StatusCode::OK, Some(delay), body)
                 .unwrap_err();
             assert!(error.is_temporary());
             assert_eq!(error.retry_after(), Some(delay));
@@ -626,33 +619,31 @@ mod tests {
 
     #[test]
     fn invalid_token_response_rejects_push_key() {
-        for (vendor, app_id, push_key) in VENDORS {
+        for (vendor, app_id, _) in VENDORS {
             let result = pushkin(vendor, app_id)
                 .handle_response(
                     StatusCode::OK,
                     None,
                     r#"{"code":"80300007","msg":"invalid token"}"#,
-                    &device(app_id, push_key),
                 )
                 .unwrap();
 
-            assert_eq!(result, vec![push_key.to_owned()]);
+            assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
         }
     }
 
     #[test]
     fn success_code_is_treated_as_success() {
-        for (vendor, app_id, push_key) in VENDORS {
+        for (vendor, app_id, _) in VENDORS {
             let result = pushkin(vendor, app_id)
                 .handle_response(
                     StatusCode::OK,
                     None,
                     r#"{"code":"80000000","msg":"Success"}"#,
-                    &device(app_id, push_key),
                 )
                 .unwrap();
 
-            assert!(result.is_empty());
+            assert_eq!(result, crate::pushkin::DispatchOutcome::Accepted);
         }
     }
 

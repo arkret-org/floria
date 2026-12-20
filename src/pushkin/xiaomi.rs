@@ -125,7 +125,7 @@ impl XiaomiPushkin {
             allow_visible_notification,
             self.config.send_badge_counts,
         ) else {
-            return Ok(vec![]);
+            return Ok(Vec::new());
         };
 
         let payload_data = serde_json::to_string(&payload.data).map_err(|error| {
@@ -200,10 +200,10 @@ impl XiaomiPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         allow_visible_notification: bool,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let form = self.build_form(notification, device, allow_visible_notification)?;
         if form.is_empty() {
-            return Ok(vec![]);
+            return Ok(crate::pushkin::DispatchOutcome::Accepted);
         }
 
         let mut headers = HeaderMap::new();
@@ -225,12 +225,7 @@ impl XiaomiPushkin {
             )
             .await?;
 
-        self.handle_response(
-            response.status,
-            response.retry_after,
-            &response.body,
-            device,
-        )
+        self.handle_response(response.status, response.retry_after, &response.body)
     }
 
     fn handle_response(
@@ -238,8 +233,7 @@ impl XiaomiPushkin {
         status: StatusCode,
         retry_after: Option<Duration>,
         body: &str,
-        device: &PushRegistrationRecord,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         match status.as_u16() {
             429 => Err(DispatchError::temporary(
                 xiaomi_error_message(body, status),
@@ -250,9 +244,9 @@ impl XiaomiPushkin {
                 retry_after,
             )),
             200..=299 => match serde_json::from_str::<XiaomiSendResponse>(body) {
-                Ok(response) if response.code == 0 => Ok(vec![]),
+                Ok(response) if response.code == 0 => Ok(crate::pushkin::DispatchOutcome::Accepted),
                 Ok(response) if response.is_invalid_registration() => {
-                    Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                    Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
                 }
                 Ok(response) => Err(DispatchError::remote(format!(
                     "Xiaomi Push rejected request: {} {}",
@@ -264,7 +258,7 @@ impl XiaomiPushkin {
                 )),
             },
             _ if looks_like_invalid_registration(body) => {
-                Ok(vec![device.push_key().unwrap_or_default().to_owned()])
+                Ok(crate::pushkin::DispatchOutcome::InvalidRegistration)
             }
             _ => Err(DispatchError::remote(xiaomi_error_message(body, status))),
         }
@@ -286,7 +280,7 @@ impl Pushkin for XiaomiPushkin {
         notification: &PushNotificationEnvelope,
         device: &PushRegistrationRecord,
         context: &NotificationContext,
-    ) -> Result<Vec<String>, DispatchError> {
+    ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
 
         if let Some(rejected) =
@@ -464,21 +458,19 @@ mod tests {
                 StatusCode::OK,
                 None,
                 r#"{"result":"ok","code":0,"description":"Success"}"#,
-                &device(),
             )
             .unwrap();
 
-        assert!(result.is_empty());
+        assert_eq!(result, crate::pushkin::DispatchOutcome::Accepted);
     }
 
     #[test]
     fn ambiguous_acknowledgement_is_retryable() {
         let adapter = pushkin();
-        let device = device();
         let delay = std::time::Duration::from_secs(7);
         for body in ["", "<html>invalid token</html>", "{}", r#"{"code":""}"#] {
             let error = adapter
-                .handle_response(StatusCode::OK, Some(delay), body, &device)
+                .handle_response(StatusCode::OK, Some(delay), body)
                 .unwrap_err();
             assert!(error.is_temporary());
             assert_eq!(error.retry_after(), Some(delay));
@@ -492,10 +484,9 @@ mod tests {
                 StatusCode::OK,
                 None,
                 r#"{"result":"error","code":700000,"description":"invalid registration id"}"#,
-                &device(),
             )
             .unwrap();
 
-        assert_eq!(result, vec!["regid".to_owned()]);
+        assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
     }
 }

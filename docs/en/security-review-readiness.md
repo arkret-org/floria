@@ -8,7 +8,7 @@ audit report; it records what must be ready before scheduling review.
 Review focus:
 
 1. `/_arkret/edge/push/notify` authentication, including HTTP Message Signatures,
-   bearer fallback, mTLS header binding, and production-mode constraints.
+   mTLS header binding, and production-mode constraints.
 2. Replay protection: nonce store, idempotency keys, Redis failure behavior,
    and dedup collision handling.
 3. Multi-tenant isolation: provider app matching, plaintext metadata gates,
@@ -129,12 +129,7 @@ or open follow-up tickets:
    set per-pod budgets accordingly.
 2. **Retry-queue depth aggregates per provider.** The labelled gauge uses
    `scope_kind=realm` and does not provide per-Realm backlog counts.
-3. **Plaintext bearer tokens are development-only** — the
-   `notify_auth.bearer_tokens` field is accepted outside production,
-   but `production_mode=true` rejects both gateway-wide and
-   per-principal plaintext bearer tokens at config validation. Production callers must use HTTP Message
-   Signatures or mTLS; bearer hashes are retained only as non-production
-   fallback material. See `docs/en/configuration.md`.
+3. Every notify caller requires a configured signing key and shared replay protection across replicas.
 4. **Takedown notification path is not implemented** — there is no
    takedown-notification handler yet (TODO(P5-impl)). No placeholder
    metric is exported for it; the counter and stub were removed so the

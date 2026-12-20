@@ -9,17 +9,6 @@ pub(crate) enum BearerState {
     Valid,
 }
 
-pub(super) fn bearer_matches(
-    req: &Request,
-    candidates: &[String],
-    candidate_hashes: &[String],
-) -> bool {
-    matches!(
-        bearer_state(req, candidates, candidate_hashes),
-        BearerState::Valid
-    )
-}
-
 pub(crate) fn bearer_state(
     req: &Request,
     candidates: &[String],

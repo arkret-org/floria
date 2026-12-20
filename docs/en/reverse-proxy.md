@@ -70,13 +70,7 @@ upstream caller cannot forge their own context.
   `$ssl_client_s_dn` but does not natively expose SANs as a
   joined string. Use `njs`, `lua`, or an upstream filter to project
   the SAN list into a comma-joined string before forwarding.
-- **Production-mode coupling**:
-  `http.notify_auth.production_mode = true` requires every principal
-  to authenticate via HTTP Message Signature *or* mTLS and rejects
-  plaintext notify bearer tokens in config. Combined with this proxy,
-  it means an unauthenticated request that bypasses the proxy still
-  cannot forge a verified mTLS context — floria's per-principal
-  allowlist won't match without a real fingerprint.
+- Every push request must carry a verified HTTP Message Signature. mTLS can add a certificate constraint. Restrict direct gateway access to the trusted proxy.
 - **Header rename**: if your proxy uses non-standard header names,
   override them in floria's config under
   `http.notify_auth.mtls_verified_header`,
