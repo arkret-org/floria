@@ -43,7 +43,6 @@ static HUAWEI_METRICS: LazyLock<OemMetrics> =
 static HONOR_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("honor", "HONOR Push", "an"));
 
-const HMS_MAX_TRIES: usize = 3;
 const HMS_RETRY_DELAY_BASE_SECS: u64 = 10;
 const HUAWEI_TOKEN_URL: &str = "https://oauth-login.cloud.huawei.com/oauth2/v3/token";
 const HUAWEI_API_BASE_URL: &str = "https://push-api.cloud.huawei.com/v1";
@@ -276,17 +275,7 @@ impl Pushkin for HmsPushkin {
             return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
-        oem_family::dispatch_with_retries(
-            display,
-            HMS_MAX_TRIES,
-            HMS_RETRY_DELAY_BASE_SECS,
-            || {
-                let payload = payload.clone();
-                async move { self.send_once(device, payload).await }
-            },
-            oem_family::no_retry_hook,
-        )
-        .await
+        self.send_once(device, payload).await
     }
 }
 

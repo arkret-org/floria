@@ -14,7 +14,6 @@ use reqwest::{Client, Proxy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
-use tokio::time::sleep;
 
 use super::reqwest_support::{ExpiringTokenCache, header_value, parse_retry_after};
 use super::{
@@ -68,8 +67,6 @@ static FCM_STATUS_CODES: LazyLock<prometheus::IntCounterVec> = LazyLock::new(|| 
     .expect("register floria_fcm_status_codes")
 });
 
-const FCM_MAX_TRIES: usize = 3;
-const FCM_RETRY_DELAY_BASE_SECS: u64 = 10;
 const FCM_RETRY_DELAY_QUOTA_SECS: u64 = 60;
 const GOOGLE_OAUTH_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
@@ -220,65 +217,42 @@ impl FcmPushkin {
             self.auth.project_id
         );
 
-        for attempt in 0..FCM_MAX_TRIES {
-            FCM_PENDING_REQUESTS.inc();
-            let queue_started = Instant::now();
-            let _connection_permit = self
-                .connection_semaphore
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| {
-                    FCM_PENDING_REQUESTS.dec();
-                    DispatchError::internal("FCM connection semaphore closed")
-                })?;
-            FCM_PENDING_REQUESTS.dec();
-            FCM_QUEUE_TIME.observe(queue_started.elapsed().as_secs_f64());
+        FCM_PENDING_REQUESTS.inc();
+        let queue_started = Instant::now();
+        let _connection_permit = self
+            .connection_semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| {
+                FCM_PENDING_REQUESTS.dec();
+                DispatchError::internal("FCM connection semaphore closed")
+            })?;
+        FCM_PENDING_REQUESTS.dec();
+        FCM_QUEUE_TIME.observe(queue_started.elapsed().as_secs_f64());
 
-            FCM_ACTIVE_REQUESTS.inc();
-            let request_started = Instant::now();
-            let response = self
-                .client
-                .post(&url)
-                .headers(headers.clone())
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| {
-                    FCM_ACTIVE_REQUESTS.dec();
-                    FCM_REQUEST_TIME.observe(request_started.elapsed().as_secs_f64());
-                    DispatchError::temporary(format!("FCM request failed: {error}"), None)
-                });
+        FCM_ACTIVE_REQUESTS.inc();
+        let request_started = Instant::now();
+        let response = self
+            .client
+            .post(&url)
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| {
+                FCM_ACTIVE_REQUESTS.dec();
+                FCM_REQUEST_TIME.observe(request_started.elapsed().as_secs_f64());
+                DispatchError::temporary(format!("FCM request failed: {error}"), None)
+            });
 
-            match response {
-                Ok(response) => {
-                    FCM_ACTIVE_REQUESTS.dec();
-                    FCM_REQUEST_TIME.observe(request_started.elapsed().as_secs_f64());
-                    FCM_STATUS_CODES
-                        .with_label_values(&[self.name(), &response.status().as_u16().to_string()])
-                        .inc();
-                    match self.handle_v1_response(response).await {
-                        Ok(result) => return Ok(result),
-                        Err(error @ DispatchError::Temporary { .. })
-                            if attempt + 1 < FCM_MAX_TRIES =>
-                        {
-                            let fallback =
-                                Duration::from_secs(FCM_RETRY_DELAY_BASE_SECS * (1_u64 << attempt));
-                            sleep(error.retry_after().unwrap_or(fallback)).await;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                Err(error @ DispatchError::Temporary { .. }) if attempt + 1 < FCM_MAX_TRIES => {
-                    let fallback =
-                        Duration::from_secs(FCM_RETRY_DELAY_BASE_SECS * (1_u64 << attempt));
-                    sleep(error.retry_after().unwrap_or(fallback)).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        Err(DispatchError::remote("FCM retried too many times"))
+        let response = response?;
+        FCM_ACTIVE_REQUESTS.dec();
+        FCM_REQUEST_TIME.observe(request_started.elapsed().as_secs_f64());
+        FCM_STATUS_CODES
+            .with_label_values(&[self.name(), &response.status().as_u16().to_string()])
+            .inc();
+        self.handle_v1_response(response).await
     }
 
     async fn handle_v1_response(

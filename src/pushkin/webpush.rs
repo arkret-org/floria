@@ -556,6 +556,16 @@ impl WebpushPushkin {
 
 #[async_trait]
 impl Pushkin for WebpushPushkin {
+    fn endpoint_origin(&self, device: &PushRegistrationRecord) -> Option<String> {
+        let subscription = self.subscription_from_device(device).ok()?;
+        Some(
+            Url::parse(&subscription.endpoint)
+                .ok()?
+                .origin()
+                .ascii_serialization(),
+        )
+    }
+
     fn name(&self) -> &str {
         self.matcher.name()
     }
@@ -743,7 +753,9 @@ fn parse_webpush_response(
         StatusCode::NOT_FOUND => Err(WebpushError::EndpointNotFound(info)),
         StatusCode::PAYLOAD_TOO_LARGE => Err(WebpushError::PayloadTooLarge),
         StatusCode::BAD_REQUEST => Err(WebpushError::BadRequest(info)),
-        status if status.is_server_error() => Err(WebpushError::ServerError { retry_after, info }),
+        status if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() => {
+            Err(WebpushError::ServerError { retry_after, info })
+        }
         _ => Err(WebpushError::Other(info)),
     }
 }

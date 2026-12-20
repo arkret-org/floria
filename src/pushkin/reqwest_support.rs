@@ -83,11 +83,19 @@ pub(super) fn build_reqwest_client(config: &Config, user_agent: &str) -> Result<
 }
 
 pub(super) fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
-    headers
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_secs)
+    use arkret_wire::problem_details::RetryHint;
+    match RetryHint::from_http(
+        503,
+        headers
+            .get_all(reqwest::header::RETRY_AFTER)
+            .iter()
+            .map(|h| h.as_bytes()),
+        None,
+        arkret_canonical::Timestamp::now(),
+    ) {
+        RetryHint::FloorMs(ms) => Some(Duration::from_millis(ms)),
+        RetryHint::Absent | RetryHint::MalformedOrOverflow => None,
+    }
 }
 
 pub(super) struct ClientCredentialsGrant {

@@ -49,3 +49,23 @@ $$;
 CREATE OR REPLACE TRIGGER floria_release_notify_job
     AFTER DELETE OR UPDATE OF terminal ON floria_notify_jobs
     FOR EACH ROW WHEN (OLD.terminal IS NULL) EXECUTE FUNCTION floria_release_notify_job();
+
+-- Only a route digest is stored. The signing source partitions provider failures.
+CREATE TABLE IF NOT EXISTS floria_provider_budget (
+    gateway text NOT NULL,
+    route bytea NOT NULL,
+    failures integer NOT NULL DEFAULT 0 CHECK (failures BETWEEN 0 AND 5),
+    blocked_until timestamptz NOT NULL DEFAULT '-infinity',
+    touched timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (gateway, route)
+);
+CREATE INDEX IF NOT EXISTS floria_provider_idle ON floria_provider_budget (gateway, touched);
+CREATE TABLE IF NOT EXISTS floria_provider_permits (
+    gateway text NOT NULL,
+    route bytea NOT NULL,
+    job bigint NOT NULL,
+    lease bigint NOT NULL,
+    expires timestamptz NOT NULL,
+    PRIMARY KEY (gateway, route, job),
+    FOREIGN KEY (gateway, route) REFERENCES floria_provider_budget ON DELETE CASCADE
+);

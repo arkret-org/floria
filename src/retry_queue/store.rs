@@ -178,6 +178,9 @@ impl Store {
     ) -> Result<(i64, i64)> {
         let seconds = retention.as_secs_f64();
         self.pool.acquire().await?.with_client(async |client|{
+            client.execute("DELETE FROM floria_provider_budget WHERE gateway=$1 AND route IN (
+                SELECT route FROM floria_provider_budget WHERE gateway=$1 AND touched < now()-interval '1 hour'
+                AND blocked_until <= now() ORDER BY touched LIMIT 512 FOR UPDATE SKIP LOCKED)", &[&self.gateway]).await?;
             // Separate short transactions. Skip rows another gateway worker
             // is pruning and never remove receipts that still own a job.
             for _ in 0..16 {
@@ -209,7 +212,7 @@ impl Store {
             let id:i64=row.get(0);
             let lease:i64=row.get(1);
             match self.decode(row.get(2)) {
-                Ok(job)=>Ok(Some(Claim{id,lease,job})),
+                Ok(job)=>Ok(Some(Claim{id,lease,job,permit:None})),
                 Err(_) => {
                     client.execute("UPDATE floria_notify_jobs SET terminal='corrupt' WHERE id=$1 AND lease=$2 AND due>clock_timestamp()",
                         &[&id,&lease]).await?;
@@ -220,15 +223,49 @@ impl Store {
         }).await
     }
 
+    // Serialize admissions per route only. Permits expire with the owning job,
+    // so a crash cannot wedge the provider or consume the next attempt.
+    pub(super) async fn reserve(
+        &self,
+        route: &[u8],
+        id: i64,
+        lease: i64,
+    ) -> Result<Option<Duration>> {
+        self.pool.acquire().await?.with_client(async |client| {
+            let tx=client.transaction().await?;
+            let row=tx.query_one("INSERT INTO floria_provider_budget (gateway,route) VALUES ($1,$2)
+                ON CONFLICT (gateway,route) DO UPDATE SET touched=clock_timestamp()
+                RETURNING failures, EXTRACT(EPOCH FROM (GREATEST(blocked_until,now())-now()))::float8",
+                &[&self.gateway,&route]).await?;
+            let failures:i32=row.get(0);
+            let delay:f64=row.get(1);
+            if delay>0.0 {return Ok(Some(Duration::from_secs_f64(delay)))}
+            tx.execute("DELETE FROM floria_provider_permits WHERE gateway=$1 AND route=$2 AND expires<=clock_timestamp()",
+                &[&self.gateway,&route]).await?;
+            let active:i64=tx.query_one("SELECT count(*) FROM floria_provider_permits WHERE gateway=$1 AND route=$2",
+                &[&self.gateway,&route]).await?.get(0);
+            // Only one half-open probe. Keep other providers schedulable under load.
+            if active>=2 || (failures>=5 && active>0) {return Ok(Some(Duration::from_secs(1)))}
+            let admitted=tx.execute("INSERT INTO floria_provider_permits (gateway,route,job,lease,expires)
+                SELECT gateway,$2,id,lease,due FROM floria_notify_jobs WHERE gateway=$1 AND id=$3 AND lease=$4
+                AND terminal IS NULL AND due > clock_timestamp()+interval '65 seconds'",
+                &[&self.gateway,&route,&id,&lease]).await?;
+            anyhow::ensure!(admitted==1,"insufficient provider lease");
+            tx.commit().await?;
+            Ok(None)
+        }).await
+    }
+
     fn decode(&self, raw: &str) -> Result<RetryEnvelope> {
         Ok(serde_json::from_slice(&self.cipher.open(raw)?)?)
     }
 
     pub(super) async fn save_claim(&self, claim: &Claim, action: Option<Action>) -> Result<bool> {
         self.pool.acquire().await?.with_client(async |client|{
+            let tx=client.transaction().await?;
             let params:&[&(dyn tokio_postgres::types::ToSql+Sync)]=&[&claim.id,&claim.lease,&self.gateway];
             let changed=match action {
-                Some(Action::Delivered)=>client.execute("DELETE FROM floria_notify_jobs WHERE id=$1 AND lease=$2 AND gateway=$3
+                Some(Action::Delivered)=>tx.execute("DELETE FROM floria_notify_jobs WHERE id=$1 AND lease=$2 AND gateway=$3
                     AND terminal IS NULL AND due>clock_timestamp()",params).await?,
                 _=>{
                     let terminal=matches!(action,Some(Action::Dead)).then_some("dead");
@@ -239,12 +276,27 @@ impl Store {
                         Some(_) => Some(0.0),
                     };
                     let payload=self.cipher.encrypt(&serde_json::to_vec(&claim.job)?)?;
-                    client.execute("UPDATE floria_notify_jobs SET payload=$4,terminal=$5,due=COALESCE(clock_timestamp()+$6::float8*interval '1 second',due)
+                    tx.execute("UPDATE floria_notify_jobs SET payload=$4,terminal=$5,due=COALESCE(clock_timestamp()+$6::float8*interval '1 second',due)
                         WHERE id=$1 AND lease=$2 AND gateway=$3 AND terminal IS NULL AND due>clock_timestamp()",
                         &[&claim.id,&claim.lease,&self.gateway,&payload,&terminal,&delay]).await?
                 }
             };
-            Ok(changed==1)
+            if changed!=1 {return Ok(false)}
+            if action.is_some() && let Some(permit)=&claim.permit {
+                let delay=permit.floor.as_secs_f64();
+                // Do not let a late success cancel a cooldown started by a sibling.
+                let updated=tx.execute("UPDATE floria_provider_budget SET touched=clock_timestamp(),
+                    failures=CASE WHEN $3 THEN LEAST(5,failures+1) WHEN blocked_until>now() THEN failures ELSE 0 END,
+                    blocked_until=CASE WHEN $3 THEN GREATEST(blocked_until,clock_timestamp()+
+                      GREATEST($4::float8,CASE WHEN failures>=4 THEN 30 ELSE 0 END)*interval '1 second')
+                      ELSE blocked_until END WHERE gateway=$1 AND route=$2",
+                    &[&self.gateway,&permit.route,&permit.failure,&delay]).await?;
+                let released=tx.execute("DELETE FROM floria_provider_permits WHERE gateway=$1 AND route=$2 AND job=$3 AND lease=$4",
+                    &[&self.gateway,&permit.route,&claim.id,&claim.lease]).await?;
+                anyhow::ensure!(updated==1 && released==1,"provider lease lost");
+            }
+            tx.commit().await?;
+            Ok(true)
         }).await
     }
 

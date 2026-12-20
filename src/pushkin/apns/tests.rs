@@ -162,14 +162,14 @@ fn builds_event_id_only_payload() {
 
 #[test]
 fn invalid_apns_token_is_rejected() {
-    let result = classify_apns_response(410, "Unregistered").unwrap();
+    let result = classify_apns_response(410, "Unregistered", None).unwrap();
 
     assert_eq!(result, crate::pushkin::DispatchOutcome::InvalidRegistration);
 }
 
 #[test]
 fn apns_server_errors_are_temporary() {
-    let error = classify_apns_response(503, "ServiceUnavailable").unwrap_err();
+    let error = classify_apns_response(503, "ServiceUnavailable", None).unwrap_err();
 
     assert!(error.is_temporary());
     assert_eq!(

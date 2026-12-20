@@ -21,7 +21,6 @@ use crate::models::{DeviceExt, NotificationContext};
 static OPPO_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("oppo", "OPPO Push", "an"));
 
-const OPPO_MAX_TRIES: usize = 3;
 const OPPO_RETRY_DELAY_BASE_SECS: u64 = 10;
 const OPPO_TOKEN_CACHE_SECS: u64 = 24 * 60 * 60;
 const OPPO_AUTH_URL: &str = "https://api.push.oppomobile.com/server/v1/auth";
@@ -406,17 +405,7 @@ impl Pushkin for OppoPushkin {
             return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
-        oem_family::dispatch_with_retries(
-            self.vendor_name(),
-            OPPO_MAX_TRIES,
-            OPPO_RETRY_DELAY_BASE_SECS,
-            || {
-                let payload = payload.clone();
-                async move { self.send_once(device, payload).await }
-            },
-            oem_family::no_retry_hook,
-        )
-        .await
+        self.send_once(device, payload).await
     }
 }
 

@@ -4,7 +4,7 @@
 //! Only the parts that are identical across those adapters live here:
 //! Prometheus instrument registration, the connection-permit + timing +
 //! status-code bookkeeping around one HTTP round trip, the bounded
-//! retry loop, and two small predicates.
+//! and two small predicates.
 //!
 //! Everything that differs per vendor stays in the vendor module on
 //! purpose: endpoints, authentication scheme, access-token lifetime and
@@ -17,7 +17,6 @@
 //! Huawei/HONOR pair additionally share a request body and a response
 //! decoder because both speak the same HMS message API.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -25,7 +24,6 @@ use arkret_push::PushRegistrationRecord;
 use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, Opts};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use tokio::sync::Semaphore;
-use tokio::time::sleep;
 
 use super::reqwest_support::parse_retry_after;
 use crate::error::DispatchError;
@@ -186,47 +184,6 @@ impl OemTransport {
     }
 }
 
-/// Bounded retry around one dispatch attempt.
-///
-/// A provider-supplied `Retry-After` always wins; otherwise the delay is
-/// `retry_delay_base_secs << attempt`. `on_retry` is the hook for the one
-/// adapter (JPush) that logs structured retry context; the others pass a
-/// no-op.
-pub(super) async fn dispatch_with_retries<Attempt, Fut, OnRetry>(
-    display: &str,
-    max_tries: usize,
-    retry_delay_base_secs: u64,
-    attempt_fn: Attempt,
-    on_retry: OnRetry,
-) -> Result<crate::pushkin::DispatchOutcome, DispatchError>
-where
-    Attempt: Fn() -> Fut,
-    Fut: Future<Output = Result<crate::pushkin::DispatchOutcome, DispatchError>>,
-    OnRetry: Fn(usize, Duration),
-{
-    for attempt in 0..max_tries {
-        match attempt_fn().await {
-            Ok(result) => return Ok(result),
-            Err(error @ DispatchError::Temporary { .. }) if attempt + 1 < max_tries => {
-                let retry_after = error.retry_after().unwrap_or_else(|| {
-                    Duration::from_secs(retry_delay_base_secs * (1_u64 << attempt))
-                });
-                on_retry(attempt, retry_after);
-                sleep(retry_after).await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-
-    Err(DispatchError::remote(format!(
-        "{display} retried too many times"
-    )))
-}
-
-/// No-op [`dispatch_with_retries`] hook for adapters that do not log
-/// retry context.
-pub(super) fn no_retry_hook(_attempt: usize, _retry_after: Duration) {}
-
 /// Reject a device whose push key is empty before any HTTP work.
 ///
 /// `key_field` is the vendor's own name for the field so the operator
@@ -271,7 +228,6 @@ pub(super) fn current_timestamp_millis() -> Result<String, DispatchError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -292,126 +248,5 @@ mod tests {
             &["regid", "userid"],
             &["invalid", "expired"]
         ));
-    }
-
-    // A zero base delay keeps these tests instant without needing
-    // tokio's paused-clock test-util feature; the backoff arithmetic
-    // itself is asserted through the `on_retry` hook.
-
-    /// The last attempt's own error is what the caller sees - the
-    /// `retried too many times` message is only reachable for
-    /// `max_tries == 0`. This matches the hand-written loops this
-    /// helper replaced, and dispatchers classify on the returned
-    /// variant, so the distinction is load-bearing.
-    #[tokio::test]
-    async fn dispatch_with_retries_returns_the_last_attempts_error() {
-        let attempts = AtomicUsize::new(0);
-        let retries = AtomicUsize::new(0);
-
-        let error = dispatch_with_retries(
-            "Test Push",
-            3,
-            0,
-            || {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                async { Err(DispatchError::temporary("boom", None)) }
-            },
-            |_, _| {
-                retries.fetch_add(1, Ordering::SeqCst);
-            },
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error.to_string(), "boom");
-        assert!(error.is_temporary());
-        assert_eq!(attempts.load(Ordering::SeqCst), 3);
-        assert_eq!(retries.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn dispatch_with_retries_reports_exhaustion_when_no_attempt_is_allowed() {
-        let error = dispatch_with_retries(
-            "Test Push",
-            0,
-            0,
-            || async { panic!("must not be attempted") },
-            no_retry_hook,
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error.to_string(), "Test Push retried too many times");
-        assert!(!error.is_temporary());
-    }
-
-    #[tokio::test]
-    async fn dispatch_with_retries_returns_permanent_errors_immediately() {
-        let attempts = AtomicUsize::new(0);
-
-        let error = dispatch_with_retries(
-            "Test Push",
-            3,
-            0,
-            || {
-                attempts.fetch_add(1, Ordering::SeqCst);
-                async { Err(DispatchError::remote("rejected")) }
-            },
-            no_retry_hook,
-        )
-        .await
-        .unwrap_err();
-
-        assert_eq!(error.to_string(), "rejected");
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn dispatch_with_retries_prefers_provider_retry_after() {
-        let observed = std::sync::Mutex::new(Vec::new());
-
-        let _ = dispatch_with_retries(
-            "Test Push",
-            2,
-            0,
-            || async {
-                Err(DispatchError::temporary(
-                    "slow down",
-                    Some(Duration::from_millis(3)),
-                ))
-            },
-            |attempt, retry_after| observed.lock().unwrap().push((attempt, retry_after)),
-        )
-        .await;
-
-        assert_eq!(
-            observed.into_inner().unwrap(),
-            vec![(0, Duration::from_millis(3))]
-        );
-    }
-
-    /// Without a provider `Retry-After` the hook still fires once per
-    /// retry, carrying the `base << attempt` fallback.
-    #[tokio::test]
-    async fn dispatch_with_retries_reports_one_backoff_per_retry() {
-        let observed = std::sync::Mutex::new(Vec::new());
-
-        let _ = dispatch_with_retries(
-            "Test Push",
-            4,
-            0,
-            || async { Err(DispatchError::temporary("boom", None)) },
-            |attempt, retry_after| observed.lock().unwrap().push((attempt, retry_after)),
-        )
-        .await;
-
-        assert_eq!(
-            observed.into_inner().unwrap(),
-            vec![
-                (0, Duration::ZERO),
-                (1, Duration::ZERO),
-                (2, Duration::ZERO)
-            ]
-        );
     }
 }

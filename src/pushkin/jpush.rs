@@ -32,7 +32,6 @@ static JPUSH_DISPATCH_BY_CHANNEL: LazyLock<prometheus::IntCounterVec> = LazyLock
 
 const JPUSH_URL: &str = "https://api.jpush.cn/v3/push";
 const JPUSH_DISPLAY: &str = "JPush";
-const JPUSH_MAX_TRIES: usize = 3;
 const JPUSH_RETRY_DELAY_BASE_SECS: u64 = 10;
 
 pub struct JpushPushkin {
@@ -380,51 +379,18 @@ impl Pushkin for JpushPushkin {
             return Ok(crate::pushkin::DispatchOutcome::Accepted);
         };
 
-        // Channels with stricter rate limits (huawei, xiaomi)
-        // historically need longer waits; bump the base when they are
-        // configured. Operators can disable this by setting
-        // third_party_channel to the looser vendors only.
-        let stricter = self
-            .config
-            .third_party_channel
-            .as_ref()
-            .is_some_and(|channel| {
-                channel.contains_key("huawei") || channel.contains_key("xiaomi")
-            });
-        let retry_delay_base_secs = JPUSH_RETRY_DELAY_BASE_SECS * if stricter { 2 } else { 1 };
-
-        oem_family::dispatch_with_retries(
-            JPUSH_DISPLAY,
-            JPUSH_MAX_TRIES,
-            retry_delay_base_secs,
-            || {
-                let payload = payload.clone();
-                async move {
-                    let result = self.send_once(notification, device, payload).await;
-                    let outcome = match &result {
-                        Ok(crate::pushkin::DispatchOutcome::Accepted) => "accepted",
-                        Ok(crate::pushkin::DispatchOutcome::InvalidRegistration) => "rejected",
-                        Err(error) if error.is_temporary() => "retryable",
-                        Err(error) if error.is_remote() => "remote_error",
-                        Err(_) => "internal_error",
-                    };
-                    JPUSH_DISPATCH_BY_CHANNEL
-                        .with_label_values(&[self.name(), self.channel_label(), outcome])
-                        .inc();
-                    result
-                }
-            },
-            |attempt, retry_after| {
-                tracing::warn!(
-                    pushkin = %self.name(),
-                    channel = %self.channel_label(),
-                    attempt = attempt + 1,
-                    retry_after_secs = retry_after.as_secs(),
-                    "JPush temporary failure; backing off before retry"
-                );
-            },
-        )
-        .await
+        let result = self.send_once(notification, device, payload).await;
+        let outcome = match &result {
+            Ok(crate::pushkin::DispatchOutcome::Accepted) => "accepted",
+            Ok(crate::pushkin::DispatchOutcome::InvalidRegistration) => "rejected",
+            Err(error) if error.is_temporary() => "retryable",
+            Err(error) if error.is_remote() => "remote_error",
+            Err(_) => "internal_error",
+        };
+        JPUSH_DISPATCH_BY_CHANNEL
+            .with_label_values(&[self.name(), self.channel_label(), outcome])
+            .inc();
+        result
     }
 }
 

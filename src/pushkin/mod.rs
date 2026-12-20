@@ -62,6 +62,10 @@ pub enum DispatchOutcome {
 pub trait Pushkin: Send + Sync {
     fn name(&self) -> &str;
     fn handles_app_id(&self, app_id: &str) -> bool;
+    /// Adapters with a recipient-selected endpoint partition their provider budget by origin.
+    fn endpoint_origin(&self, _device: &PushRegistrationRecord) -> Option<String> {
+        None
+    }
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,

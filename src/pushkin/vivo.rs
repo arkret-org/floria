@@ -23,7 +23,6 @@ static VIVO_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("vivo", "vivo Push", "a"));
 
 const VIVO_DISPLAY: &str = "vivo Push";
-const VIVO_MAX_TRIES: usize = 3;
 const VIVO_RETRY_DELAY_BASE_SECS: u64 = 10;
 const VIVO_TOKEN_CACHE_SECS: u64 = 2 * 60 * 60;
 const VIVO_AUTH_URL: &str = "https://api-push.vivo.com.cn/message/auth";
@@ -471,17 +470,8 @@ impl Pushkin for VivoPushkin {
         let allow_visible_notification =
             context.allow_plaintext_metadata && device.visible_notification_opt_in();
 
-        oem_family::dispatch_with_retries(
-            VIVO_DISPLAY,
-            VIVO_MAX_TRIES,
-            VIVO_RETRY_DELAY_BASE_SECS,
-            || async move {
-                self.send_once(notification, device, allow_visible_notification)
-                    .await
-            },
-            oem_family::no_retry_hook,
-        )
-        .await
+        self.send_once(notification, device, allow_visible_notification)
+            .await
     }
 }
 

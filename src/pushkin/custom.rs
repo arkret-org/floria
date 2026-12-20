@@ -20,7 +20,6 @@ use reqwest::{Client, Identity, Proxy, StatusCode};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio::sync::Semaphore;
-use tokio::time::sleep;
 
 use super::reqwest_support::{header_value, parse_retry_after};
 use super::{
@@ -48,9 +47,6 @@ static CUSTOM_STATUS_CODES: LazyLock<prometheus::IntCounterVec> = LazyLock::new(
     )
     .expect("register floria_custom_status_codes")
 });
-
-const CUSTOM_MAX_TRIES: usize = 3;
-const CUSTOM_RETRY_DELAY_BASE_SECS: u64 = 5;
 
 pub struct CustomPushkin {
     matcher: AppMatcher,
@@ -292,21 +288,7 @@ impl Pushkin for CustomPushkin {
             return Ok(crate::pushkin::DispatchOutcome::InvalidRegistration);
         }
 
-        for attempt in 0..CUSTOM_MAX_TRIES {
-            match self.send_once(notification, device).await {
-                Ok(rejected) => return Ok(rejected),
-                Err(error @ DispatchError::Temporary { .. }) if attempt + 1 < CUSTOM_MAX_TRIES => {
-                    let retry_after = error.retry_after().unwrap_or_else(|| {
-                        Duration::from_secs(CUSTOM_RETRY_DELAY_BASE_SECS * (1_u64 << attempt))
-                    });
-                    sleep(retry_after).await;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(DispatchError::remote(
-            "custom pushkin retried too many times",
-        ))
+        self.send_once(notification, device).await
     }
 }
 

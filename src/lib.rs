@@ -3,7 +3,6 @@ mod test_fixtures;
 
 pub mod audit;
 pub mod auth;
-pub mod circuit_breaker;
 pub mod config;
 pub mod egress;
 pub mod error;
@@ -41,7 +40,6 @@ pub(crate) fn ensure_rustls_crypto_provider() {
 }
 
 use audit::AuditSink;
-use circuit_breaker::CircuitBreaker;
 use config::{InternalAuthConfig, NotifyAuthConfig};
 use nonce_store::NonceStore;
 use pushkin::PushkinRegistry;
@@ -66,7 +64,6 @@ pub struct AppState {
     pub notify_rate_limiter: Option<Arc<NotifyRateLimiter>>,
     pub notify_nonce_store: Option<Arc<NonceStore>>,
     pub notify_retry_queue: Option<Arc<RetryQueue>>,
-    pub circuit_breaker: Option<Arc<CircuitBreaker>>,
 }
 
 impl AppState {
@@ -104,7 +101,6 @@ impl AppState {
             notify_rate_limiter: None,
             notify_nonce_store: None,
             notify_retry_queue: None,
-            circuit_breaker: Some(Arc::new(CircuitBreaker::default())),
         }
     }
 }

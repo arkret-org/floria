@@ -202,6 +202,7 @@ impl RetryQueueConfig {
 
 #[derive(Clone)]
 struct Claim {
+    permit: Option<ProviderPermit>,
     id: i64,
     lease: i64,
     job: RetryEnvelope,
@@ -363,6 +364,7 @@ impl RetryQueue {
                 .iter()
                 .position(|j| j.retry_at_unix_ms <= now_unix_ms())
                 .map(|i| Claim {
+                    permit: None,
                     id: 0,
                     lease: 0,
                     job: m.jobs.remove(i),
@@ -418,21 +420,6 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::from_secs(0))
         .as_millis() as u64
-}
-
-const CIRCUIT_BREAKER_RETRY_AFTER: Duration = Duration::from_secs(30);
-
-fn circuit_breaker_key(
-    pushkin: &str,
-    notification: &PushNotificationEnvelope,
-) -> crate::circuit_breaker::BreakerKey {
-    crate::circuit_breaker::BreakerKey::new(
-        pushkin,
-        notification
-            .realm_route_token()
-            .or_else(|| notification.realm_id()),
-        notification.scope_route_token(),
-    )
 }
 
 #[derive(Clone, Copy)]
@@ -600,17 +587,6 @@ async fn deliver(
     ) else {
         return Ok(Action::Dead);
     };
-    let key = circuit_breaker_key(&job.pushkin, notification);
-    if !job.pending_invalidation
-        && state
-            .circuit_breaker
-            .as_ref()
-            .is_some_and(|b| b.is_open(&key))
-    {
-        metrics::circuit_breaker_deferred(&job.pushkin);
-        return Ok(Action::Wait(CIRCUIT_BREAKER_RETRY_AFTER));
-    }
-
     let lookup = state.resolve_registration(&job.source_id, target, &requested.device_id);
     let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
         Ok(Ok(Some(d)))
@@ -641,6 +617,34 @@ async fn deliver(
     if pushkin.name() != job.pushkin {
         return Ok(Action::Dead);
     }
+    // Resolve the current registration before reserving a provider lane. The
+    // configured adapter name identifies the endpoint, including custom adapters.
+    if let Some(pg) = match &queue.backend {
+        Backend::Postgres(pg) => Some(pg),
+        #[cfg(test)]
+        Backend::Memory(_) => None,
+    } {
+        let route = Sha256::digest(serde_json::to_vec(&(
+            &job.source_id,
+            &job.pushkin,
+            app_id,
+            pushkin.endpoint_origin(&device),
+            notification
+                .realm_route_token()
+                .or_else(|| notification.realm_id()),
+            notification.scope_route_token(),
+        ))?)
+        .to_vec();
+        if let Some(delay) = pg.reserve(&route, claim.id, claim.lease).await? {
+            metrics::circuit_breaker_deferred(&job.pushkin);
+            return Ok(Action::Wait(delay));
+        }
+        claim.permit = Some(ProviderPermit {
+            route,
+            failure: false,
+            floor: Duration::ZERO,
+        });
+    }
     job.attempts += 1;
     job.last_error = "provider result unknown".into();
     queue.checkpoint(claim).await?;
@@ -662,12 +666,14 @@ async fn deliver(
     observation.unknown = result.is_err();
     let result =
         result.unwrap_or_else(|_| Err(DispatchError::temporary("provider result unknown", None)));
-    if let Some(b) = &state.circuit_breaker {
-        if result.is_ok() {
-            b.record_success(&key);
-        } else {
-            b.record_failure(&key);
-        }
+    if let Some(permit) = &mut claim.permit {
+        permit.failure = matches!(&result, Err(DispatchError::Temporary { .. }));
+        permit.floor = result
+            .as_ref()
+            .err()
+            .and_then(DispatchError::retry_after)
+            .filter(|d| *d <= MAX_DELAY)
+            .unwrap_or_default();
     }
     let action = match result {
         Ok(crate::pushkin::DispatchOutcome::Accepted) => Action::Delivered,
@@ -712,11 +718,25 @@ async fn deliver(
     Ok(action)
 }
 
+// Delays outside the supported time domain are terminal. Never wrap or retry early.
+const MAX_DELAY: Duration = Duration::from_secs(365 * 24 * 3600 * 100);
+
+#[derive(Clone)]
+struct ProviderPermit {
+    route: Vec<u8>,
+    failure: bool,
+    floor: Duration,
+}
+
 fn retry_failure(queue: &RetryQueue, attempts: u32, retry_after: Option<Duration>) -> Action {
-    if attempts >= queue.config.max_attempt_count {
+    if attempts >= queue.config.max_attempt_count || retry_after.is_some_and(|d| d > MAX_DELAY) {
         Action::Dead
     } else {
-        Action::Wait(retry_after.unwrap_or_else(|| queue.next_retry_at(attempts.saturating_sub(1))))
+        Action::Wait(
+            retry_after
+                .unwrap_or_default()
+                .max(queue.next_retry_at(attempts.saturating_sub(1))),
+        )
     }
 }
 

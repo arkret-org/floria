@@ -46,19 +46,6 @@ see `docs/en/internal-endpoints.md`).
 
 **Triage**:
 
-1. The breaker opens after consecutive failures. Look at the recent
-   `floria_pushkin_dispatch_seconds{outcome}` history — typical
-   triggers are token revocation, an expired certificate, or a
-   provider regional outage.
-2. Probe the provider directly from a floria pod using the bundled
-   `examples/minimal.notify.request.json`; a successful direct push
-   indicates the breaker was tripped by an earlier transient blip and
-   will close on its own.
+Each PostgreSQL gateway shares a budget per signed source, configured adapter, application, endpoint origin and routing scope. Two calls may run concurrently. A provider cooldown or five consecutive temporary failures defer new work. After five failures a single probe may proceed once the longer of 30 seconds and the provider delay has elapsed. A successful probe closes the circuit. Restarting a worker does not clear a cooldown.
 
-**Recovery**:
-
-- The breaker auto-closes after a successful half-open probe
-  (configurable via `circuit_breaker.recovery_timeout_seconds`).
-- For a hard credential failure, rotate per
-  `docs/en/credential-rotation.md` then SIGHUP / rolling-restart;
-  rotated credentials reset the breaker state.
+Each dispatch consumes one durable attempt. The queue waits at least the provider Retry-After interval and its own jittered backoff. A deferred provider permit consumes no attempt. Crashed calls release their permits at lease expiry. Check the provider response class and rotate rejected credentials before probing again.

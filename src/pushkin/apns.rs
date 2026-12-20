@@ -15,7 +15,6 @@ use reqwest::{Client, Identity, Proxy};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
-use tokio::time::sleep;
 use uuid::Uuid;
 
 use super::reqwest_support::header_value;
@@ -80,8 +79,6 @@ static APNS_TOKEN_AUTH_FAILURES: LazyLock<prometheus::IntCounterVec> = LazyLock:
     .expect("register floria_apns_token_auth_failures_total")
 });
 
-const APNS_MAX_TRIES: usize = 3;
-const APNS_RETRY_DELAY_BASE_SECS: u64 = 10;
 const APNS_MAX_FIELD_LENGTH: usize = 1024;
 const APNS_MAX_JSON_BODY_SIZE: usize = 4096;
 const APNS_TOKEN_TTL_SECS: u64 = 50 * 60;
@@ -295,13 +292,14 @@ impl ApnsPushkin {
             return Ok(crate::pushkin::DispatchOutcome::Accepted);
         }
 
+        let retry_after = super::reqwest_support::parse_retry_after(response.headers());
         let body = response.text().await.unwrap_or_default();
         let reason = serde_json::from_str::<ApnsErrorBody>(&body)
             .ok()
             .and_then(|body| body.reason)
             .unwrap_or_else(|| body.clone());
 
-        classify_apns_response(status, &reason)
+        classify_apns_response(status, &reason, retry_after)
     }
 
     fn device_token(&self, device: &PushRegistrationRecord) -> Result<String, DispatchError> {
@@ -487,33 +485,18 @@ impl Pushkin for ApnsPushkin {
             10
         };
 
-        for attempt in 0..APNS_MAX_TRIES {
-            match self.send_once(device, &payload, priority).await {
-                Ok(result) => return Ok(result),
-                Err(error @ DispatchError::Temporary { .. }) if attempt + 1 < APNS_MAX_TRIES => {
-                    if let Some(reason) = is_provider_token_failure(&error) {
-                        APNS_TOKEN_AUTH_FAILURES
-                            .with_label_values(&[self.name(), reason])
-                            .inc();
-                        if let ApnsAuth::Token { signer, .. } = &self.auth {
-                            signer.invalidate().await;
-                            // Pre-mint a fresh token for the retry so
-                            // the next send_once doesn't race other
-                            // dispatchers that also tripped the same
-                            // expiry.
-                            let _ = signer.jwt_with_reason("forced_rotation").await;
-                        }
-                    }
-                    let retry_after = error.retry_after().unwrap_or_else(|| {
-                        Duration::from_secs(APNS_RETRY_DELAY_BASE_SECS * (1_u64 << attempt))
-                    });
-                    sleep(retry_after).await;
-                }
-                Err(error) => return Err(error),
+        let result = self.send_once(device, &payload, priority).await;
+        if let Err(error) = &result
+            && let Some(reason) = is_provider_token_failure(error)
+        {
+            APNS_TOKEN_AUTH_FAILURES
+                .with_label_values(&[self.name(), reason])
+                .inc();
+            if let ApnsAuth::Token { signer, .. } = &self.auth {
+                signer.invalidate().await;
             }
         }
-
-        Err(DispatchError::remote("APNS retried too many times"))
+        result
     }
 }
 
@@ -589,6 +572,7 @@ struct ApnsErrorBody {
 fn classify_apns_response(
     status: u16,
     reason: &str,
+    retry_after: Option<std::time::Duration>,
 ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
     match (status, reason) {
         (400, "BadDeviceToken")
@@ -601,9 +585,9 @@ fn classify_apns_response(
             format!("APNS provider token rejected: {status} {reason}"),
             None,
         )),
-        (500..=599, _) => Err(DispatchError::temporary(
+        (429 | 500..=599, _) => Err(DispatchError::temporary(
             format!("APNS temporary failure: {status} {reason}"),
-            None,
+            retry_after,
         )),
         _ => Err(DispatchError::remote(format!(
             "APNS rejected request: {status} {reason}"
