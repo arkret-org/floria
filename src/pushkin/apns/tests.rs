@@ -1,9 +1,10 @@
-use arkret_push::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord, PushRouteTokens};
+use arkret_push::{PushCounts, PushNotificationEnvelope, PushRouteTokens};
 use serde_json::json;
 
 use super::*;
+use crate::registrations::GatewayRegistration;
 
-fn device() -> PushRegistrationRecord {
+fn device() -> GatewayRegistration {
     crate::pushkin::test_fixtures::device("com.example.apns", "spqr")
 }
 
@@ -57,7 +58,7 @@ fn builds_message_payload() {
         wakeup_kind: Some("message".to_owned()),
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            device_id: device().device_id,
+            registration_id: device().registration_id,
         }],
         counts: Some(PushCounts {
             badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),
@@ -134,7 +135,7 @@ fn builds_event_id_only_payload() {
         wakeup_kind: None,
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            device_id: device.device_id.clone(),
+            registration_id: device.registration_id.clone(),
         }],
         counts: Some(PushCounts {
             badge: None,
@@ -198,7 +199,7 @@ fn visible_call_invite_maps_to_voice_call_without_leaking_l10n_key_as_content() 
         push_hint: Some("l10n_key".to_owned()),
         push_hint_l10n_key: Some("call.ringing".to_owned()),
         devices: vec![arkret_push::PushDeviceRoute {
-            device_id: device.device_id,
+            registration_id: device.registration_id,
         }],
         counts: None,
         ..Default::default()

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use salvo::test::ResponseExt;
 use serde_json::{Value, json};
@@ -15,6 +15,7 @@ use crate::error::DispatchError;
 use crate::models::{NotificationContext, RejectedDevice};
 use crate::pushkin::{AppMatcher, ConcurrencyGate, Pushkin, PushkinRegistry};
 use crate::rate_limit::NotifyRateLimiter;
+use crate::registrations::GatewayRegistration;
 use crate::test_fixtures::test_gateway_service_resolution;
 
 mod agent_routing;
@@ -77,7 +78,7 @@ impl Pushkin for TestPushkin {
     async fn dispatch_notification(
         &self,
         _notification: &PushNotificationEnvelope,
-        _device: &PushRegistrationRecord,
+        _device: &GatewayRegistration,
         _context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -348,12 +349,12 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
             .count(),
         rejected_devices.len()
     );
-    let unique_device_ids = body
+    let unique_registration_ids = body
         .outcomes
         .iter()
-        .map(|outcome| outcome.device_id.as_str())
+        .map(|outcome| outcome.registration_id.as_str())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(unique_device_ids.len(), body.outcomes.len());
+    assert_eq!(unique_registration_ids.len(), body.outcomes.len());
     let encoded = serde_json::to_string(&body).unwrap();
     for rejected in rejected_devices {
         assert!(!encoded.contains(&rejected.push_key));

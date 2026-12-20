@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -30,6 +30,7 @@ use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static CUSTOM_REQUEST_TIME: LazyLock<Histogram> = LazyLock::new(|| {
     register_histogram!(
@@ -145,7 +146,7 @@ impl CustomPushkin {
     fn build_body(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Result<Map<String, Value>, DispatchError> {
         // T4.3 — the custom-URL pushkin used to forward `event_id` /
         // `message_id` to the operator's webhook. Both are stable
@@ -184,7 +185,7 @@ impl CustomPushkin {
     async fn send_once(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let parsed_url =
             crate::egress::validate_http_url_for_egress(&self.url, "custom pushkin request")
@@ -280,7 +281,7 @@ impl Pushkin for CustomPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         _context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;

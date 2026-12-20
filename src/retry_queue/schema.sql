@@ -18,14 +18,14 @@ CREATE TABLE IF NOT EXISTS floria_notify_jobs (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     gateway text NOT NULL,
     request_key text NOT NULL,
-    device_id text NOT NULL,
+    registration_id text NOT NULL,
     payload text NOT NULL,
     reserved_bytes bigint NOT NULL CHECK (reserved_bytes > 0),
     due timestamptz NOT NULL DEFAULT clock_timestamp(),
     lease bigint NOT NULL DEFAULT 0,
     terminal text CHECK (terminal IN ('dead', 'corrupt')),
     CHECK (terminal IS NOT NULL OR octet_length(payload) <= reserved_bytes),
-    UNIQUE (gateway, request_key, device_id),
+    UNIQUE (gateway, request_key, registration_id),
     FOREIGN KEY (gateway, request_key) REFERENCES floria_notify_receipts ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS floria_job_due ON floria_notify_jobs (gateway, due, id) WHERE terminal IS NULL;

@@ -71,8 +71,8 @@ impl AppState {
         &self,
         source: &arkret_wire::DidCoreId,
         target: &arkret_wire::PushTargetId,
-        device: &arkret_wire::DeviceId,
-    ) -> anyhow::Result<Option<arkret_push::PushRegistrationRecord>> {
+        device: &arkret_push::PushRegistrationId,
+    ) -> anyhow::Result<Option<crate::registrations::GatewayRegistration>> {
         resolve_registration(
             self.registrations.as_ref(),
             self.registration_handoff.as_deref(),
@@ -117,8 +117,8 @@ pub async fn resolve_registration(
     public_base_url: &str,
     source: &arkret_wire::DidCoreId,
     target: &arkret_wire::PushTargetId,
-    device: &arkret_wire::DeviceId,
-) -> anyhow::Result<Option<arkret_push::PushRegistrationRecord>> {
+    device: &arkret_push::PushRegistrationId,
+) -> anyhow::Result<Option<crate::registrations::GatewayRegistration>> {
     Ok(resolve_registrations(
         registrations,
         registration_handoff,
@@ -138,8 +138,8 @@ pub(crate) async fn resolve_registrations(
     public_base_url: &str,
     source: &arkret_wire::DidCoreId,
     target: &arkret_wire::PushTargetId,
-    devices: &[arkret_wire::DeviceId],
-) -> anyhow::Result<Vec<Option<arkret_push::PushRegistrationRecord>>> {
+    devices: &[arkret_push::PushRegistrationId],
+) -> anyhow::Result<Vec<Option<crate::registrations::GatewayRegistration>>> {
     let handed_off = match registration_handoff {
         Some(store) => {
             store

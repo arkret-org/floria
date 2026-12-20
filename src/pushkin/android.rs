@@ -158,13 +158,12 @@ fn fallback_summary(notification: &PushNotificationEnvelope, sender: &str) -> St
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{
-        PushCounts, PushNotificationEnvelope, PushRegistrationRecord, PushRouteTokens,
-    };
+    use arkret_push::{PushCounts, PushNotificationEnvelope, PushRouteTokens};
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.cn", "push_key")
     }
 
@@ -207,7 +206,7 @@ mod tests {
             wakeup_kind: Some("message".to_owned()),
             push_hint: None,
             devices: vec![arkret_push::PushDeviceRoute {
-                device_id: device().device_id,
+                registration_id: device().registration_id,
             }],
             counts: Some(PushCounts {
                 badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),

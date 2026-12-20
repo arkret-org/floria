@@ -119,7 +119,6 @@ pub struct RetryEnvelope {
     #[serde(default, skip_serializing_if = "is_false")]
     pending_invalidation: bool,
     pub bucket_seconds: u64,
-    pub registration_id: String,
     pub allow_plaintext_metadata: bool,
 }
 
@@ -143,7 +142,6 @@ impl RetryEnvelope {
             last_error: last_error.into(),
             pending_invalidation: false,
             bucket_seconds: 0,
-            registration_id: String::new(),
             allow_plaintext_metadata: false,
         }
     }
@@ -191,7 +189,7 @@ impl RetryQueueConfig {
         for outcome in &mut response.body.outcomes {
             if outcome.gateway_status == PushNotifyGatewayStatus::Accepted {
                 *outcome = PushGatewaySubmissionOutcome::rejected(
-                    outcome.device_id.clone(),
+                    outcome.registration_id.clone(),
                     PushNotifyReasonCode::RateLimited,
                     Some(delay),
                 );
@@ -587,10 +585,11 @@ async fn deliver(
     ) else {
         return Ok(Action::Dead);
     };
-    let lookup = state.resolve_registration(&job.source_id, target, &requested.device_id);
+    let lookup = state.resolve_registration(&job.source_id, target, &requested.registration_id);
     let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
         Ok(Ok(Some(d)))
-            if d.registration_id.as_str() == job.registration_id
+            if d.registration_id == requested.registration_id
+                && &d.push_target_id == target
                 && (!job.allow_plaintext_metadata || d.visible_notification_opt_in) =>
         {
             d
@@ -744,7 +743,7 @@ async fn persist_rejection(
     queue: &RetryQueue,
     state: &crate::AppState,
     job: &mut RetryEnvelope,
-    device: &arkret_push::PushRegistrationRecord,
+    device: &crate::registrations::GatewayRegistration,
     registration: &mut RegistrationBackoff,
 ) -> Action {
     if let Some(store) = &state.registration_handoff

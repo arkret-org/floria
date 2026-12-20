@@ -21,9 +21,9 @@ async fn private_routing_fields_are_rejected_before_fanout() {
         ),
     ];
     for kind in [
-        "ak.self.agent.pause",
-        "ak.self.agent.resume",
-        "ak.self.agent.deactivate",
+        "ak.agent.pause",
+        "ak.agent.resume",
+        "ak.agent.deactivate",
         "ak.agent.action_request",
         "ak.agent.action_approve",
         "ak.agent.action_reject",

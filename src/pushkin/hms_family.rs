@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -36,6 +36,7 @@ use super::{AppMatcher, ConcurrencyGate, Pushkin, inflight_limit, max_connection
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static HUAWEI_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("huawei", "Huawei Push", "a"));
@@ -184,7 +185,7 @@ impl HmsPushkin {
 
     fn build_request_body(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Result<Map<String, Value>, DispatchError> {
         build_request_body(self.vendor.display(), &self.config, device, payload)
@@ -192,7 +193,7 @@ impl HmsPushkin {
 
     async fn send_once(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         // The client-credentials grant is deliberately not routed
@@ -256,7 +257,7 @@ impl Pushkin for HmsPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -316,7 +317,7 @@ impl HmsAndroidConfig {
 fn build_request_body(
     provider: &str,
     config: &HmsAndroidConfig,
-    device: &PushRegistrationRecord,
+    device: &GatewayRegistration,
     payload: AndroidNotificationPayload,
 ) -> Result<Map<String, Value>, DispatchError> {
     let data = serde_json::to_string(&payload.data).map_err(|error| {
@@ -477,20 +478,21 @@ impl HmsSendResponse {
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::PushNotificationEnvelope;
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
     const VENDORS: [(HmsVendor, &str, &str); 2] = [
         (HmsVendor::Huawei, "com.example.huawei", "hw-token"),
         (HmsVendor::Honor, "com.example.honor", "honor-token"),
     ];
 
-    fn device(app_id: &str, push_key: &str) -> PushRegistrationRecord {
+    fn device(app_id: &str, push_key: &str) -> GatewayRegistration {
         crate::pushkin::test_fixtures::device(app_id, push_key)
     }
 
-    fn notification(device: PushRegistrationRecord) -> PushNotificationEnvelope {
+    fn notification(device: GatewayRegistration) -> PushNotificationEnvelope {
         crate::pushkin::test_fixtures::notification(vec![device], Some("low"), Some(true))
     }
 

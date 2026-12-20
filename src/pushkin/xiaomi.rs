@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -16,6 +16,7 @@ use super::{AppMatcher, ConcurrencyGate, Pushkin, inflight_limit, max_connection
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static XIAOMI_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("xiaomi", "Xiaomi Push", "a"));
@@ -115,7 +116,7 @@ impl XiaomiPushkin {
     fn build_form(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         allow_visible_notification: bool,
     ) -> Result<Vec<(String, String)>, DispatchError> {
         let Some(payload) = build_android_notification_payload(
@@ -197,7 +198,7 @@ impl XiaomiPushkin {
     async fn send_once(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         allow_visible_notification: bool,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let form = self.build_form(notification, device, allow_visible_notification)?;
@@ -277,7 +278,7 @@ impl Pushkin for XiaomiPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -354,11 +355,12 @@ impl XiaomiSendResponse {
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::PushNotificationEnvelope;
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.xiaomi", "regid")
     }
 

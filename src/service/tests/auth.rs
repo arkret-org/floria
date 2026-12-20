@@ -97,11 +97,11 @@ async fn notify_rejects_non_allowlisted_origin_id() {
         .send(&service)
         .await;
 
-    assert_eq!(response.status_code.unwrap(), StatusCode::FORBIDDEN);
-    let body = assert_notify_error(&mut response, "capability_denied", true).await;
+    assert_eq!(response.status_code.unwrap(), StatusCode::UNAUTHORIZED);
+    let body = assert_notify_error(&mut response, "unauthenticated", true).await;
     assert_eq!(
         body["error"]["message"],
-        json!("origin service id is not allowlisted")
+        json!("a configured source service principal is required")
     );
 }
 
@@ -216,7 +216,7 @@ async fn anonymous_notify_cannot_reach_registration_or_metadata_policy() {
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
         .json(&visible_payload(vec![json!({
-            "device_id": "ak:device:0196419b-0000-7000-8000-fffffffffffd"
+            "registration_id": "registration_0196419b-0000-7000-8000-fffffffffffd"
         })]))
         .send(&service)
         .await;
@@ -224,7 +224,7 @@ async fn anonymous_notify_cannot_reach_registration_or_metadata_policy() {
     let body = assert_notify_error(&mut response, "unauthenticated", true).await;
     assert_eq!(
         body["error"]["message"],
-        json!("push registration lookup requires an authenticated source service")
+        json!("a configured source service principal is required")
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
@@ -380,7 +380,7 @@ async fn production_mode_rejects_anonymous_requests() {
     let body = assert_notify_error(&mut response, "unauthenticated", true).await;
     assert_eq!(
         body["error"]["message"],
-        json!("anonymous /notify is disabled in production mode")
+        json!("a configured source service principal is required")
     );
 }
 

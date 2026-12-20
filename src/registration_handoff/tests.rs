@@ -21,7 +21,6 @@ fn active_request() -> PushRegistrationHandoffRequestBody {
     serde_json::from_value(serde_json::json!({
         "registration_id": "registration_0123456789abcdef",
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-        "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
         "state": "active",
         "push_key": "provider-secret",
         "platform": "apns",
@@ -134,7 +133,6 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
     let request: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
         "registration_id": registration_id,
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-        "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
         "state": "active",
         "push_key": "provider-secret",
         "platform": "apns",
@@ -156,7 +154,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 request.push_target_id(),
-                request.device_id(),
+                request.registration_id(),
                 "https://gateway.example/",
             )
             .await
@@ -171,7 +169,6 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         serde_json::from_value(serde_json::json!({
             "registration_id": registration_id,
             "push_target_id": request.push_target_id(),
-            "device_id": request.device_id(),
             "state": "active",
             "push_key": "different-secret",
             "platform": "apns",
@@ -189,7 +186,6 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
     let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
         "registration_id": registration_id,
         "push_target_id": request.push_target_id(),
-        "device_id": request.device_id(),
         "state": "revoked"
     }))
     .unwrap();
@@ -202,7 +198,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 revoked.push_target_id(),
-                revoked.device_id(),
+                revoked.registration_id(),
                 "https://gateway.example/",
             )
             .await
@@ -221,7 +217,6 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         serde_json::from_value(serde_json::json!({
             "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "push_target_id": revoked.push_target_id(),
-            "device_id": revoked.device_id(),
             "state": "active",
             "push_key": "provider-invalid-secret",
             "platform": "apns",
@@ -241,7 +236,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         .resolve(
             &source,
             provider_invalid_request.push_target_id(),
-            provider_invalid_request.device_id(),
+            provider_invalid_request.registration_id(),
             "https://gateway.example/",
         )
         .await
@@ -256,7 +251,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 provider_invalid_request.push_target_id(),
-                provider_invalid_request.device_id(),
+                provider_invalid_request.registration_id(),
                 "https://gateway.example/",
             )
             .await
@@ -268,7 +263,6 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         serde_json::from_value(serde_json::json!({
             "registration_id": provider_invalid_request.registration_id(),
             "push_target_id": provider_invalid_request.push_target_id(),
-            "device_id": provider_invalid_request.device_id(),
             "state": "revoked"
         }))
         .unwrap();
@@ -315,12 +309,10 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
     let predecessor_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
     let successor_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
     let target = "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8";
-    let device = "ak:device:01904100-0000-7000-8000-000000000001";
     let predecessor: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
             "registration_id": predecessor_id,
             "push_target_id": target,
-            "device_id": device,
             "state": "active",
             "push_key": "tenant-local-provider-secret",
             "platform": "apns",
@@ -344,7 +336,6 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
     let successor: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
         "registration_id": successor_id,
         "push_target_id": "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-        "device_id": device,
         "state": "active",
         "push_key": "rotated-provider-secret",
         "platform": "apns",
@@ -362,7 +353,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
             .resolve(
                 &source_a,
                 successor.push_target_id(),
-                successor.device_id(),
+                successor.registration_id(),
                 "https://gateway.example/",
             )
             .await
@@ -384,7 +375,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
             .resolve(
                 &source_b,
                 predecessor.push_target_id(),
-                predecessor.device_id(),
+                predecessor.registration_id(),
                 "https://gateway.example/",
             )
             .await
@@ -399,7 +390,6 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
         serde_json::from_value(serde_json::json!({
             "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "push_target_id": target,
-            "device_id": device,
             "state": "active",
             "push_key": "cross-tenant-attempt",
             "platform": "apns",
@@ -419,7 +409,6 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
         serde_json::from_value(serde_json::json!({
             "registration_id": successor.registration_id(),
             "push_target_id": "ak:pseudonym:push:lg8aqJ2eJjms1GQpkzloxGn8F802f8RfmfmfsC85eRo",
-            "device_id": device,
             "state": "revoked"
         }))
         .unwrap();

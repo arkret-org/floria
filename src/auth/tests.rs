@@ -32,7 +32,7 @@ impl Pushkin for NoopPushkin {
     async fn dispatch_notification(
         &self,
         _notification: &arkret_push::PushNotificationEnvelope,
-        _device: &arkret_push::PushRegistrationRecord,
+        _device: &crate::registrations::GatewayRegistration,
         _context: &crate::models::NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, crate::error::DispatchError> {
         Ok(crate::pushkin::DispatchOutcome::Accepted)
@@ -58,11 +58,12 @@ fn test_service_with_principal(
         Default::default(),
     )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
-    crate::registrations::test_support::device("com.example.app", "accept", &device_id);
+    let route = crate::registrations::test_support::device("com.example.app", "accept", &device_id);
+    let registration_id = route["registration_id"].as_str().unwrap().to_owned();
     state.notify_nonce_store = Some(Arc::new(NonceStore::memory(Duration::from_secs(300))));
     (
         salvo::Service::new(build_router(Arc::new(state))),
-        device_id,
+        registration_id,
     )
 }
 
@@ -120,7 +121,7 @@ async fn http_message_signature_authenticates_notify_request() {
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
     principal.signature_public_key_hex = Some(public_key_hex);
-    let (service, device_id) = test_service_with_principal(principal);
+    let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
@@ -130,7 +131,7 @@ async fn http_message_signature_authenticates_notify_request() {
 
             "push_hint": "new_message",
             "devices": [{
-                "device_id": device_id
+                "registration_id": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -174,7 +175,7 @@ async fn mtls_profile_authenticates_notify_request() {
     principal.signature_public_key_hex = Some(public_key_hex);
     principal.require_mtls = true;
     principal.mtls_cert_fingerprints = vec!["aa:bb:cc".to_owned()];
-    let (service, device_id) = test_service_with_principal(principal);
+    let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
@@ -184,7 +185,7 @@ async fn mtls_profile_authenticates_notify_request() {
 
             "push_hint": "new_message",
             "devices": [{
-                "device_id": device_id
+                "registration_id": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -229,7 +230,7 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
     principal.signature_public_key_hex = Some(public_key_hex);
     principal.require_mtls = true;
-    let (service, device_id) = test_service_with_principal(principal);
+    let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
@@ -239,7 +240,7 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
 
             "push_hint": "new_message",
             "devices": [{
-                "device_id": device_id
+                "registration_id": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -294,7 +295,7 @@ async fn rejects_tampered_body() {
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
     principal.signature_public_key_hex = Some(public_key_hex);
-    let (service, device_id) = test_service_with_principal(principal);
+    let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
                 "realm_route_token": "realm_route_token_000000001"
@@ -304,7 +305,7 @@ async fn rejects_tampered_body() {
 
             "push_hint": "new_message",
             "devices": [{
-                "device_id": device_id
+                "registration_id": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -354,7 +355,7 @@ async fn rejects_signature_missing_required_components() {
     let mut principal = NotifyServicePrincipalConfig::default();
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
     principal.signature_public_key_hex = Some(public_key_hex);
-    let (service, _device_id) = test_service_with_principal(principal);
+    let (service, _registration_id) = test_service_with_principal(principal);
     let body = json!({"operation_id": "ak.edge.push.command.notify.v1"});
     let body_bytes = serde_json::to_vec(&body).unwrap();
 

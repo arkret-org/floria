@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use prometheus::{
@@ -25,6 +25,7 @@ use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, NotificationExt};
+use crate::registrations::GatewayRegistration;
 
 static FCM_QUEUE_TIME: LazyLock<Histogram> = LazyLock::new(|| {
     register_histogram!(
@@ -169,7 +170,7 @@ impl FcmPushkin {
     async fn dispatch_v1(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         data: Map<String, Value>,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let service_account = self
@@ -356,7 +357,7 @@ impl Pushkin for FcmPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         _context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -497,9 +498,10 @@ fn classify_fcm_v1_response(
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::{PushCounts, PushNotificationEnvelope};
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
     fn pushkin() -> FcmPushkin {
         crate::ensure_rustls_crypto_provider();
@@ -517,7 +519,7 @@ mod tests {
         }
     }
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.fcm", "spqr")
     }
 
@@ -600,7 +602,7 @@ mod tests {
             wakeup_kind: None,
             push_hint: None,
             devices: vec![arkret_push::PushDeviceRoute {
-                device_id: device().device_id,
+                registration_id: device().registration_id,
             }],
             counts: Some(PushCounts {
                 badge: None,

@@ -108,6 +108,8 @@ mod tests {
     #[test]
     fn egress_strips_sdk_and_strip_only_keys() {
         // Strip-only routing/audit names are egress-stripped.
+        assert!(is_forbidden_egress_key("registration_id"));
+        assert!(is_forbidden_egress_key("supersedes_registration_id"));
         assert!(is_forbidden_egress_key("route_tokens"));
         assert!(is_forbidden_egress_key("scope_route_token"));
         // SDK-covered names are egress-stripped.

@@ -31,6 +31,11 @@ impl Store {
                 tx.batch_execute("SELECT pg_advisory_xact_lock(hashtext('floria_notify_schema'))")
                     .await?;
                 tx.batch_execute(include_str!("schema.sql")).await?;
+                tx.prepare("SELECT registration_id FROM floria_notify_jobs LIMIT 0")
+                    .await
+                    .context(
+                        "legacy notify queue: drain old jobs and provision a fresh queue before cutover",
+                    )?;
                 tx.execute(
                     "INSERT INTO floria_notify_usage (gateway) VALUES ($1) ON CONFLICT DO NOTHING",
                     &[&gateway],
@@ -129,7 +134,7 @@ impl Store {
                 return Ok(false);
             }
             bytes += cost;
-            devices.push(job.notification.devices[0].device_id.to_string());
+            devices.push(job.notification.devices[0].registration_id.to_string());
             payloads.push(payload);
             buckets.push(i64::try_from(job.bucket_seconds)?);
         }
@@ -144,7 +149,7 @@ impl Store {
             return Ok(false);
         }
         tx.execute(
-            "INSERT INTO floria_notify_jobs(gateway,request_key,device_id,payload,reserved_bytes,due)
+            "INSERT INTO floria_notify_jobs(gateway,request_key,registration_id,payload,reserved_bytes,due)
              SELECT $1,$2,device,payload,octet_length(payload)+$6::bigint,
                  CASE WHEN bucket>0 THEN to_timestamp(ceil(extract(epoch FROM clock_timestamp())/bucket)*bucket)
                       ELSE clock_timestamp() END

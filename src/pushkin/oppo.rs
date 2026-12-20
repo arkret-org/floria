@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use reqwest::StatusCode;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -17,6 +17,7 @@ use super::{AppMatcher, ConcurrencyGate, Pushkin, inflight_limit, max_connection
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static OPPO_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("oppo", "OPPO Push", "an"));
@@ -238,7 +239,7 @@ impl OppoPushkin {
 
     fn build_request_body(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Map<String, Value> {
         let mut body = self.config.request.clone();
@@ -286,7 +287,7 @@ impl OppoPushkin {
 
     async fn send_once(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let token = self.access_token().await?;
@@ -385,7 +386,7 @@ impl Pushkin for OppoPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -501,11 +502,12 @@ impl OppoSendResponse {
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::PushNotificationEnvelope;
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.oppo", "target-value")
     }
 

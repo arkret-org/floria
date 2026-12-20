@@ -1,12 +1,11 @@
 use std::time::Instant;
 
-use arkret_push::{
-    PushGatewaySubmissionOutcome, PushNotificationEnvelope, PushNotifyResponseBody,
-    PushRegistrationRecord,
-};
+use arkret_push::{PushGatewaySubmissionOutcome, PushNotificationEnvelope, PushNotifyResponseBody};
 use blake2::Blake2s256;
 use blake2::digest::Digest;
 use serde::{Deserialize, Serialize};
+
+use crate::registrations::GatewayRegistration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PushNotifyHttpResponse {
@@ -163,7 +162,7 @@ pub trait DeviceExt {
     fn redacted_push_key(&self) -> String;
 }
 
-impl DeviceExt for PushRegistrationRecord {
+impl DeviceExt for GatewayRegistration {
     fn app_id(&self) -> Option<&str> {
         self.app_id.as_deref().and_then(non_empty)
     }
@@ -296,7 +295,7 @@ mod tests {
                         "realm_route_token": "realm_route_token_000000001"
                     },
                     "devices": [{
-                        "device_id": "ak:device:0196419b-0000-7000-8000-000000000004"
+                        "registration_id": "registration_0196419b000070008000000000000004"
                     }]
             }))
             .unwrap();
@@ -342,8 +341,10 @@ mod tests {
             )
             .unwrap(),
             vec![arkret_push::PushGatewaySubmissionOutcome::accepted(
-                arkret_wire::DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000004")
-                    .unwrap(),
+                arkret_push::PushRegistrationId::new(
+                    "registration_0196419b000070008000000000000004",
+                )
+                .unwrap(),
             )],
         );
 

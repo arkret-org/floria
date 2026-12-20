@@ -24,8 +24,8 @@ fn notify_request_with_wakeup_kind(kind: &str) -> arkret_push::PushNotifyRequest
             wakeup_kind: Some(kind.to_owned()),
 
             devices: vec![arkret_push::PushDeviceRoute {
-                device_id: arkret_wire::DeviceId::new(
-                    "ak:device:0196419b-0000-7000-8000-000000000001",
+                registration_id: arkret_push::PushRegistrationId::new(
+                    "registration_0196419b000070008000000000000001",
                 )
                 .unwrap(),
             }],

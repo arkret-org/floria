@@ -20,7 +20,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use arkret_push::PushRegistrationRecord;
 use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, Opts};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use tokio::sync::Semaphore;
@@ -28,6 +27,7 @@ use tokio::sync::Semaphore;
 use super::reqwest_support::parse_retry_after;
 use crate::error::DispatchError;
 use crate::models::DeviceExt;
+use crate::registrations::GatewayRegistration;
 
 /// The five per-provider instruments every OEM adapter registers.
 ///
@@ -192,7 +192,7 @@ impl OemTransport {
 pub(super) fn empty_push_key_rejection(
     provider: &str,
     key_field: &str,
-    device: &PushRegistrationRecord,
+    device: &GatewayRegistration,
 ) -> Option<crate::pushkin::DispatchOutcome> {
     if device.push_key().is_some() {
         return None;

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aes_gcm::aead::Aead;
 use aes_gcm::{Aes128Gcm, KeyInit, Nonce};
 use anyhow::{Context, Result, anyhow};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
@@ -35,6 +35,7 @@ use super::{
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, NotificationExt};
+use crate::registrations::GatewayRegistration;
 
 static WEBPUSH_QUEUE_TIME: LazyLock<Histogram> = LazyLock::new(|| {
     register_histogram!(
@@ -321,7 +322,7 @@ impl WebpushPushkin {
     /// on the provider wire.
     fn build_payload(
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Map<String, Value> {
         let _ = device;
         let mut payload = Map::new();
@@ -381,7 +382,7 @@ impl WebpushPushkin {
 
     fn subscription_from_device(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Result<SubscriptionInfo, DispatchError> {
         let push_key = device
             .push_key()
@@ -464,7 +465,7 @@ impl WebpushPushkin {
         &self,
         subscription: &SubscriptionInfo,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let payload =
             serde_json::to_vec(&Self::build_payload(notification, device)).map_err(|error| {
@@ -556,7 +557,7 @@ impl WebpushPushkin {
 
 #[async_trait]
 impl Pushkin for WebpushPushkin {
-    fn endpoint_origin(&self, device: &PushRegistrationRecord) -> Option<String> {
+    fn endpoint_origin(&self, device: &GatewayRegistration) -> Option<String> {
         let subscription = self.subscription_from_device(device).ok()?;
         Some(
             Url::parse(&subscription.endpoint)
@@ -577,7 +578,7 @@ impl Pushkin for WebpushPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         _context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;

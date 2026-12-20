@@ -114,14 +114,14 @@ async fn canonical_replay_preserves_array_order() {
 
                 "push_hint": "new_message",
                 "devices": [
-                    {"device_id": "ak:device:0196419b-0000-7000-8000-000000000001"},
-                    {"device_id": "ak:device:0196419b-0000-7000-8000-000000000002"}
+                    {"registration_id": "registration_0196419b-0000-7000-8000-000000000001"},
+                    {"registration_id": "registration_0196419b-0000-7000-8000-000000000002"}
                 ]
         }"#;
     let second = r#"{
                 "devices": [
-                    {"device_id": "ak:device:0196419b-0000-7000-8000-000000000002"},
-                    {"device_id": "ak:device:0196419b-0000-7000-8000-000000000001"}
+                    {"registration_id": "registration_0196419b-0000-7000-8000-000000000002"},
+                    {"registration_id": "registration_0196419b-0000-7000-8000-000000000001"}
                 ],
                 "push_hint": "new_message",
                 "wakeup_kind": "message",

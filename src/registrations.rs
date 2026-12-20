@@ -2,11 +2,21 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use arkret_push::PushRegistrationRecord;
-use arkret_wire::{DeviceId, DidCoreId, PushTargetId};
+use arkret_push::{PushRegistrationId, PushRegistrationRecord};
+use arkret_wire::{DidCoreId, PushTargetId};
 use serde::Deserialize;
 
 use crate::postgres_support::PostgresPool;
+
+/// Minimal provider-facing route, also used for shared-deployment lookups.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct GatewayRegistration {
+    pub registration_id: PushRegistrationId,
+    pub push_target_id: PushTargetId,
+    pub push_key: arkret_push::PushKey,
+    pub app_id: Option<String>,
+    pub visible_notification_opt_in: bool,
+}
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Deserialize)]
@@ -49,11 +59,11 @@ impl RegistrationDirectory {
         &self,
         source: &DidCoreId,
         target: &PushTargetId,
-        device: &DeviceId,
+        installation: &PushRegistrationId,
         gateway: &str,
-    ) -> Result<Option<PushRegistrationRecord>> {
+    ) -> Result<Option<GatewayRegistration>> {
         Ok(self
-            .resolve_many(source, target, std::slice::from_ref(device), gateway)
+            .resolve_many(source, target, std::slice::from_ref(installation), gateway)
             .await?
             .pop()
             .flatten())
@@ -63,13 +73,12 @@ impl RegistrationDirectory {
         &self,
         source: &DidCoreId,
         target: &PushTargetId,
-        devices: &[DeviceId],
+        installations: &[PushRegistrationId],
         gateway: &str,
-    ) -> Result<Vec<Option<PushRegistrationRecord>>> {
-        let ids: Vec<&str> = devices.iter().map(|id| id.as_str()).collect();
-
+    ) -> Result<Vec<Option<GatewayRegistration>>> {
+        let ids: Vec<&str> = installations.iter().map(|id| id.as_str()).collect();
         let Some(pool) = self.sources.get(source).cloned() else {
-            return Ok(vec![None; devices.len()]);
+            return Ok(vec![None; installations.len()]);
         };
         let source = source.clone();
         let target = target.clone();
@@ -78,20 +87,29 @@ impl RegistrationDirectory {
             // The configured database is inside the Station's trusted deployment
             // boundary. This query never creates or repairs registrations.
             let transaction = client.build_transaction().read_only(true).start().await?;
-            let rows = transaction.query("SELECT payload::text,device_id FROM public.push_devices WHERE payload->'account_id'->>'station_id' = $1 AND device_id = ANY($2::text[]) AND push_gateway = $3", &[&source.as_str(), &ids, &gateway]).await?;
+            let rows = transaction.query("SELECT payload::text,id FROM public.push_devices WHERE payload->'account_id'->>'station_id' = $1 AND id = ANY($2::text[]) AND push_gateway = $3", &[&source.as_str(), &ids, &gateway]).await?;
             let at = arkret_canonical::Timestamp::now();
             let mut selected = std::collections::BTreeMap::new();
             for row in rows {
                 let registration: PushRegistrationRecord = serde_json::from_str(row.get::<_, &str>(0)).context("invalid durable push registration")?;
+                let column_id = row.get::<_, &str>(1);
                 registration.account_id.validate().context("invalid registration AccountId")?;
-                if registration.account_id.station_id != source || registration.device_id.as_str() != row.get::<_, &str>(1) || registration.push_gateway != gateway {
+                if registration.account_id.station_id != source || registration.registration_id.as_str() != column_id || registration.push_gateway != gateway {
                     bail!("registration identity columns disagree with authenticated payload");
                 }
                 if !registration.accepts_target(&target, at) { continue; }
-                if selected.insert(registration.device_id.clone(),registration).is_some() { bail!("ambiguous registration for push target/device"); }
+                let installation = PushRegistrationId::new(column_id).map_err(anyhow::Error::msg)?;
+                let route = GatewayRegistration {
+                    registration_id: installation.clone(),
+                    push_target_id: target.clone(),
+                    push_key: registration.push_key,
+                    app_id: registration.app_id,
+                    visible_notification_opt_in: registration.visible_notification_opt_in,
+                };
+                if selected.insert(installation, route).is_some() { bail!("ambiguous registration for push target and installation"); }
             }
             transaction.commit().await?;
-            Ok(devices.iter().map(|id|selected.get(id).cloned()).collect())
+            Ok(installations.iter().map(|id| selected.get(id).cloned()).collect())
         }).await
     }
 }
@@ -128,7 +146,7 @@ mod tests {
         let directory = RegistrationDirectory::new(&configs).unwrap();
         let pool = PostgresPool::new(&url, "registration regression").unwrap();
         let mut record: PushRegistrationRecord = serde_json::from_value(serde_json::json!({
-            "registration_id":format!("push_registration:{}", uuid::Uuid::new_v4().simple()),
+            "registration_id":format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "account_id":{"station_id":source, "principal_id":"ak:did_core:web:alice.example"},
             "device_id":"ak:device:0196419b-0000-7000-8000-000000000001",
             "push_gateway":"https://push.example/", "push_key":"old-token", "platform":null,
@@ -180,7 +198,7 @@ mod tests {
             .resolve(
                 &source,
                 &record.push_target_id,
-                &record.device_id,
+                &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                 &record.push_gateway,
             )
             .await
@@ -193,14 +211,15 @@ mod tests {
                 .resolve(
                     &other_source,
                     &record.push_target_id,
-                    &record.device_id,
+                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
                 .unwrap()
                 .is_none()
         );
-        let other_device = DeviceId::new("ak:device:0196419b-0000-7000-8000-000000000002").unwrap();
+        let other_device =
+            PushRegistrationId::new("registration_0196419b000070008000000000000002").unwrap();
         assert!(
             directory
                 .resolve(
@@ -218,7 +237,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &record.device_id,
+                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                     "https://other-gateway.example/"
                 )
                 .await
@@ -241,7 +260,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &record.device_id,
+                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -255,7 +274,7 @@ mod tests {
             .resolve(
                 &source,
                 &record.push_target_id,
-                &record.device_id,
+                &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                 &record.push_gateway,
             )
             .await
@@ -271,7 +290,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &record.device_id,
+                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -299,7 +318,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &record.device_id,
+                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -352,13 +371,14 @@ pub(crate) mod test_support {
         gateway: &str,
     ) -> serde_json::Value {
         let record: PushRegistrationRecord = serde_json::from_value(serde_json::json!({
-            "registration_id":format!("push_registration:{}", device_id.rsplit(':').next().unwrap()),
+            "registration_id":format!("registration_{}", device_id.rsplit(':').next().unwrap()),
             "account_id":{"principal_id":"ak:did_core:web:fixture.example", "station_id":SOURCE},
             "device_id":device_id, "push_gateway":gateway, "push_key":push_key, "platform":null,
             "app_id":app_id, "visible_notification_opt_in":true, "push_route_id":app_id,
             "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "salt_epoch_id":"epoch", "expires_at":null, "retained_push_targets":[]
-        })).unwrap();
+        }))
+        .unwrap();
         let authorization = serde_json::to_string(&serde_json::json!({
             "principal_id": record.account_id.principal_id.as_str(),
             "station_id": record.account_id.station_id.as_str(),
@@ -396,6 +416,6 @@ pub(crate) mod test_support {
                     Ok(())
                 }).await.unwrap()
         });
-        serde_json::json!({"device_id":device_id})
+        serde_json::json!({"registration_id":record.registration_id})
     }
 }

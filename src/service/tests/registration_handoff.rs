@@ -20,7 +20,6 @@ fn body() -> Value {
     json!({
         "registration_id": "registration_0123456789abcdef",
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-        "device_id": "ak:device:01904100-0000-7000-8000-000000000001",
         "state": "active",
         "push_key": "provider-secret",
         "app_id": "org.arkret.fixture",
@@ -120,7 +119,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     request_body["registration_id"] =
         json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
     // A new registration must not collide with a previous run's active
-    // target/device pair; replacing that pair requires an explicit predecessor.
+    // target. Replacing its installation requires an explicit predecessor.
     request_body["push_target_id"] = json!(
         arkret_wire::PushTargetId::new(format!(
             "ak:pseudonym:push:{}",
@@ -160,7 +159,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.device_id(),
+                active.registration_id(),
                 "https://push.example.com/"
             )
             .await
@@ -170,7 +169,6 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
     let revoked = arkret_push::PushRegistrationHandoffRequestBody::Revoked {
         registration_id: active.registration_id().clone(),
         push_target_id: active.push_target_id().clone(),
-        device_id: active.device_id().clone(),
     };
     let revoked_json = serde_json::to_value(&revoked).unwrap();
     assert!(revoked_json.get("account_id").is_none());
@@ -204,7 +202,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.device_id(),
+                active.registration_id(),
                 "https://push.example.com/"
             )
             .await
@@ -231,7 +229,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.device_id(),
+                active.registration_id(),
                 "https://push.example.com/"
             )
             .await

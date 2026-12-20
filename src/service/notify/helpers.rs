@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use salvo::http::StatusCode;
 use salvo::prelude::*;
 
@@ -11,6 +11,7 @@ use crate::audit::AuditEvent;
 use crate::auth::AuthenticatedNotifyCaller;
 use crate::models::{DeviceExt, PushNotifyHttpResponse, RejectedDevice, redact_push_token};
 use crate::rate_limit::NotifyRateLimitCheck;
+use crate::registrations::GatewayRegistration;
 use crate::{AppState, metrics as app_metrics};
 
 pub(super) fn resolve_idempotency_key(req: &Request) -> Result<String, String> {
@@ -22,7 +23,7 @@ pub(super) fn resolve_idempotency_key(req: &Request) -> Result<String, String> {
 pub(super) fn notify_rate_limit_checks(
     req: &Request,
     state: &AppState,
-    registrations: &[Option<PushRegistrationRecord>],
+    registrations: &[Option<GatewayRegistration>],
     origin_id: Option<&arkret_wire::DidCoreId>,
 ) -> Vec<NotifyRateLimitCheck> {
     let Some(rate_limiter) = state.notify_rate_limiter.as_ref() else {
@@ -215,7 +216,7 @@ fn standard_notify_outcome(
 }
 
 pub(super) fn rejected_device(
-    device: &PushRegistrationRecord,
+    device: &GatewayRegistration,
     push_key: Option<&str>,
 ) -> RejectedDevice {
     RejectedDevice::new(

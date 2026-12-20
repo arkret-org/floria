@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use floria::AppState;
 #[path = "support/signed_notify.rs"]
@@ -29,6 +29,7 @@ use floria::models::NotificationContext;
 use floria::pushkin::{
     Pushkin, PushkinRegistry, build_blind_provider_data, sanitized_provider_payload,
 };
+use floria::registrations::GatewayRegistration;
 use floria::service::build_router;
 use salvo::http::StatusCode;
 use salvo::test::ResponseExt;
@@ -347,7 +348,7 @@ impl Pushkin for AcceptPushkin {
     async fn dispatch_notification(
         &self,
         _notification: &PushNotificationEnvelope,
-        _device: &PushRegistrationRecord,
+        _device: &GatewayRegistration,
         _context: &NotificationContext,
     ) -> Result<floria::pushkin::DispatchOutcome, DispatchError> {
         Ok(floria::pushkin::DispatchOutcome::Accepted)
@@ -452,7 +453,7 @@ fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> V
         "wakeup_kind": "message",
 
         "devices": [{
-            "device_id": "ak:device:0196419b-0000-7000-8000-000000000a11"
+            "registration_id": "registration_provider-tests"
         }]
     });
     let obj = notification.as_object_mut().unwrap();
@@ -571,7 +572,7 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
         .clone(),
     );
 
-    body["devices"][0]["device_id"] = json!("ak:device:0196419b-0000-7000-8000-000000000a12");
+    body["devices"][0]["registration_id"] = json!("registration_provider-no-visible-consent");
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
@@ -653,7 +654,7 @@ async fn test_registration_directory_for_device(
         .expect("set an isolated Coland-initialized registration test database");
     let source: arkret_wire::DidCoreId = "ak:did_core:web:sync.example.com".parse().unwrap();
     let record: arkret_push::PushRegistrationRecord = serde_json::from_value(json!({
-        "registration_id": if opt_in {"push_registration:provider-tests"} else {"push_registration:provider-no-visible-consent"}, "account_id":{"principal_id":"ak:did_core:web:provider-fixture.example", "station_id":source},
+        "registration_id": if opt_in {"registration_provider-tests"} else {"registration_provider-no-visible-consent"}, "account_id":{"principal_id":"ak:did_core:web:provider-fixture.example", "station_id":source},
         "device_id": if opt_in {"ak:device:0196419b-0000-7000-8000-000000000a11"} else {"ak:device:0196419b-0000-7000-8000-000000000a12"}, "push_gateway":"http://127.0.0.1:5000/",
         "push_key":"device-token", "platform":null, "app_id":"com.example.app", "visible_notification_opt_in":opt_in,
         "push_route_id":"com.example.app", "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",

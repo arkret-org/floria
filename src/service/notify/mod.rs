@@ -261,10 +261,10 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         return;
     }
     let notification = request.notification;
-    let devices: Vec<_> = notification
+    let installations: Vec<_> = notification
         .devices
         .iter()
-        .map(|device| device.device_id.clone())
+        .map(|device| device.registration_id.clone())
         .collect();
     let registrations = match crate::resolve_registrations(
         &state.registrations,
@@ -272,7 +272,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         &state.public_base_url,
         source,
         &push_target_id(&notification),
-        &devices,
+        &installations,
     )
     .await
     {
@@ -396,7 +396,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 .iter()
                 .map(|device| {
                     PushGatewaySubmissionOutcome::rejected(
-                        device.device_id.clone(),
+                        device.registration_id.clone(),
                         PushNotifyReasonCode::RateLimited,
                         Some(duration_millis(rejection.retry_after)),
                     )
@@ -421,7 +421,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let mut template = notification.clone();
     template.devices.clear();
     for (route, registration) in notification.devices.iter().zip(&registrations) {
-        let id = route.device_id.clone();
+        let id = route.registration_id.clone();
         let Some(device) = registration else {
             outcomes.push(PushGatewaySubmissionOutcome::rejected(
                 id,
@@ -461,7 +461,6 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
         )
         .with_attempt(0);
         job.bucket_seconds = state.provider_timing_bucket.as_secs();
-        job.registration_id = device.registration_id.to_string();
         job.allow_plaintext_metadata =
             caller.allow_plaintext_metadata && device.visible_notification_opt_in;
         jobs.push(job);

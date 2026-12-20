@@ -114,8 +114,8 @@ Quick notes:
 - error responses use a JSON envelope with `capability_denied`, `unsupported_feature`, `schema_violation`, `payload_too_large`, `rate_limited`, or `temporarily_unavailable` for gateway contract failures
 - E2EE wakeups are validated as blind/minimized payloads: message body, encrypted payload bytes, SDP, ICE, and TURN credentials are rejected
 - unauthorized callers cannot attach `sender_actor_display_name`, `strand_name`, `space_name`, `sender`, `target_did`, or nested `did:` literals inside notification/default payload fields
-- notify requests use the current `push_target_id`, `wakeup_kind`, and `push_key` field names; unknown notification fields are rejected by the wire model
-- notify responses conserve `(push_target_id, device_id)` outcomes and expose neither raw push tokens nor token hashes
+- notify requests use the current `push_target_id`, `wakeup_kind`, and `devices[].registration_id` field names; unknown notification fields are rejected by the wire model
+- notify responses conserve `(push_target_id, registration_id)` outcomes and expose neither raw push tokens nor token hashes
 - provider delivery receipts and token hashes are gateway-private telemetry and never appear in the synchronous notify response
 - bearer fallback is header-only; query string auth material is rejected
 - WebPush endpoints must match the configured allowlist and must not include query strings
@@ -199,7 +199,14 @@ Licensed under Apache 2.0. See `LICENSE`.
 
 ### Authenticated push registration storage
 
-Notify devices contain only `device_id`. Floria resolves the provider token and
+Before switching from device-addressed handoffs, stop new submissions and drain
+the legacy queue with the old workers. Revoke old installations under the old
+contract, retain their audit records separately, then configure fresh handoff
+and queue tables and register each route again. Never rewrite signed receipts
+or redirect a pending notification to a replacement installation. The gateway
+rejects legacy tables at startup. The Station keeps its local device mapping.
+
+Notify devices contain only `registration_id`. Floria resolves the provider token and
 visible-notification opt-in from the Station's current durable registration.
 For a deployment sharing a trusted PostgreSQL boundary with Coland, configure:
 

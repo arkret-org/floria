@@ -109,7 +109,7 @@ async fn per_pushkin_concurrency_limit_does_not_leak_provider_state() {
 }
 
 #[tokio::test]
-async fn duplicate_device_ids_are_rejected_at_ingress() {
+async fn duplicate_registration_ids_are_rejected_at_ingress() {
     let service = test_service(vec![(
         "com.example.app",
         Arc::new(TestPushkin::new("com.example.app", TestBehavior::Reject)),
@@ -127,7 +127,7 @@ async fn duplicate_device_ids_are_rejected_at_ingress() {
 }
 
 #[tokio::test]
-async fn distinct_device_ids_are_not_deduplicated_within_one_request() {
+async fn distinct_registration_ids_are_not_deduplicated_within_one_request() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
     let service = test_service(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)]);
@@ -153,7 +153,7 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
     let service = test_service(vec![("com.example.app", pushkin)]);
-    let unknown = json!({"device_id": "ak:device:0196419b-0000-7000-8000-ffffffffffff"});
+    let unknown = json!({"registration_id": "registration_0196419b-0000-7000-8000-ffffffffffff"});
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&payload(vec![unknown.clone()]))
         .send(&service)
@@ -165,8 +165,8 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
         .unwrap();
     assert_eq!(body.outcomes.len(), 1);
     assert_eq!(
-        body.outcomes[0].device_id.as_str(),
-        unknown["device_id"].as_str().unwrap()
+        body.outcomes[0].registration_id.as_str(),
+        unknown["registration_id"].as_str().unwrap()
     );
     assert_eq!(
         body.outcomes[0].gateway_status,
@@ -180,15 +180,15 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
 }
 
 #[tokio::test]
-async fn malformed_device_identity_is_rejected_before_registration_lookup() {
+async fn malformed_registration_identity_is_rejected_before_registration_lookup() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
     let service = test_service(vec![("com.example.app", pushkin)]);
     for device in [
         json!({}),
-        json!({"device_id": null}),
-        json!({"device_id": ""}),
-        json!({"device_id": "   "}),
+        json!({"registration_id": null}),
+        json!({"registration_id": ""}),
+        json!({"registration_id": "   "}),
     ] {
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
@@ -209,7 +209,7 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
     let registered = device("com.example.app", "registered-route-only");
     for base in [
         registered,
-        json!({"device_id": "ak:device:0196419b-0000-7000-8000-fffffffffffe"}),
+        json!({"registration_id": "registration_0196419b-0000-7000-8000-fffffffffffe"}),
     ] {
         for (field, value) in [
             ("app_id", json!("com.attacker.app")),
@@ -263,7 +263,7 @@ async fn registered_blank_provider_app_is_rejected_without_dispatch() {
     let calls = pushkin.calls.clone();
     let service = test_service(vec![("com.example.app", pushkin)]);
     // Invalid routing belongs to retained registration state. The wire carrier
-    // still contains only a typed device identity.
+    // contains only an opaque installation handle.
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&payload(vec![device("   ", "blank-registered-app")]))
         .send(&service)
@@ -345,6 +345,9 @@ async fn postgres_multi_process_mixed_device_replay() {
     state.notify_retry_queue = Some(queue.clone());
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     state.notify_auth = notify_auth_config();
+    state.notify_nonce_store = Some(Arc::new(crate::nonce_store::NonceStore::memory(
+        Duration::from_secs(300),
+    )));
     let state = Arc::new(state);
     let service = Service::new(build_router(state.clone()));
     let id = format!("ak:device:0196419b-0000-7000-8000-{}", &gateway[24..]);
@@ -384,8 +387,8 @@ async fn postgres_multi_process_mixed_device_replay() {
         });
     }
     let mut body = payload(vec![
-        json!({"device_id":id}),
-        json!({"device_id":"ak:device:0196419b-0000-7000-8000-ffffffffffff"}),
+        json!({"registration_id":format!("registration_{}", id.rsplit(':').next().unwrap())}),
+        json!({"registration_id":"registration_0196419b-0000-7000-8000-ffffffffffff"}),
     ]);
     let endpoint = "http://127.0.0.1/_arkret/edge/push/notify";
     let mut response = authenticated_notify_request(endpoint)

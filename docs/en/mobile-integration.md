@@ -53,7 +53,7 @@ Forbidden mobile assumptions:
 The app should report token refreshes immediately through chime. The principal
 server should retire the old push route after the new route is confirmed.
 Floria identifies a stale route only by the canonical
-`(push_target_id, device_id)` pair and a registered rejection reason; raw tokens
+`(push_target_id, registration_id)` pair and a registered rejection reason; raw tokens
 and token hashes never appear in the notify response.
 
 ## Local Development

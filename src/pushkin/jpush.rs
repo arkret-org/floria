@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use prometheus::register_int_counter_vec;
 use reqwest::StatusCode;
@@ -17,6 +17,7 @@ use super::{AppMatcher, ConcurrencyGate, Pushkin, inflight_limit, max_connection
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static JPUSH_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("jpush", "JPush", "a"));
@@ -151,7 +152,7 @@ impl JpushPushkin {
     fn build_request_body(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Map<String, Value> {
         let mut body = Map::new();
@@ -295,7 +296,7 @@ impl JpushPushkin {
     async fn send_once(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let body = self.build_request_body(notification, device, payload);
@@ -359,7 +360,7 @@ impl Pushkin for JpushPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -492,11 +493,12 @@ struct JpushErrorBody {
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::PushNotificationEnvelope;
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.jpush", "regid")
     }
 

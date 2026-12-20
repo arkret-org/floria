@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use base64::Engine;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -26,6 +26,7 @@ use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, NotificationExt};
+use crate::registrations::GatewayRegistration;
 
 static APNS_REQUEST_TIME: LazyLock<Histogram> = LazyLock::new(|| {
     register_histogram!(
@@ -234,7 +235,7 @@ impl ApnsPushkin {
 
     async fn send_once(
         &self,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         payload: &Value,
         priority: u8,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
@@ -302,7 +303,7 @@ impl ApnsPushkin {
         classify_apns_response(status, &reason, retry_after)
     }
 
-    fn device_token(&self, device: &PushRegistrationRecord) -> Result<String, DispatchError> {
+    fn device_token(&self, device: &GatewayRegistration) -> Result<String, DispatchError> {
         let push_key = device.push_key().unwrap_or_default();
         if !self.convert_device_token_to_hex {
             return Ok(push_key.to_owned());
@@ -466,7 +467,7 @@ impl Pushkin for ApnsPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;

@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::PushNotificationEnvelope;
 use async_trait::async_trait;
 use md5::{Digest, Md5};
 use reqwest::StatusCode;
@@ -18,6 +18,7 @@ use super::{AppMatcher, ConcurrencyGate, Pushkin, inflight_limit, max_connection
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
+use crate::registrations::GatewayRegistration;
 
 static VIVO_METRICS: LazyLock<OemMetrics> =
     LazyLock::new(|| OemMetrics::new("vivo", "vivo Push", "a"));
@@ -255,7 +256,7 @@ impl VivoPushkin {
     fn build_request_body(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         allow_visible_notification: bool,
     ) -> Result<Map<String, Value>, DispatchError> {
         let Some(payload) = build_android_notification_payload(
@@ -354,7 +355,7 @@ impl VivoPushkin {
     async fn send_once(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         allow_visible_notification: bool,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let token = self.access_token().await?;
@@ -409,7 +410,7 @@ impl VivoPushkin {
         status: StatusCode,
         retry_after: Option<Duration>,
         body: &str,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         match status.as_u16() {
             429 => Err(DispatchError::temporary(
@@ -457,7 +458,7 @@ impl Pushkin for VivoPushkin {
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
         let _permit = self.gate.acquire(self.name())?;
@@ -588,7 +589,7 @@ struct VivoSendResponse {
 }
 
 impl VivoSendResponse {
-    fn is_invalid_registration(&self, device: &PushRegistrationRecord) -> bool {
+    fn is_invalid_registration(&self, device: &GatewayRegistration) -> bool {
         let push_key = device.push_key().unwrap_or_default();
         self.result == 10302
             || self
@@ -611,11 +612,12 @@ struct VivoInvalidUser {
 
 #[cfg(test)]
 mod tests {
-    use arkret_push::{PushNotificationEnvelope, PushRegistrationRecord};
+    use arkret_push::PushNotificationEnvelope;
 
     use super::*;
+    use crate::registrations::GatewayRegistration;
 
-    fn device() -> PushRegistrationRecord {
+    fn device() -> GatewayRegistration {
         crate::pushkin::test_fixtures::device("com.example.vivo", "regid")
     }
 

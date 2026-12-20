@@ -43,15 +43,13 @@ by the URL and headers, not repeated in the body:
 
 ```json
 {
-  "notification": {
-    "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
-    "wakeup_kind": "message",
-    "devices": [
-      {
-        "device_id": "ak:device:0196419b-0000-7000-8000-000000000004"
-      }
-    ]
-  }
+  "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+  "wakeup_kind": "message",
+  "devices": [
+    {
+      "registration_id": "registration_Y8k4DVQpRX5LyQPTWzjZ1g"
+    }
+  ]
 }
 ```
 
@@ -82,14 +80,14 @@ or token metadata:
   "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
   "outcomes": [
     {
-      "device_id": "ak:device:0196419b-0000-7000-8000-000000000004",
+      "registration_id": "registration_Y8k4DVQpRX5LyQPTWzjZ1g",
       "gateway_status": "accepted"
     }
   ]
 }
 ```
 
-Every requested `device_id` appears exactly once. A target-level failure is
+Every requested `registration_id` appears exactly once. A target-level failure is
 expanded into one same-reason rejected outcome for every requested device.
 Raw tokens, token hashes, app ids, provider ids, provider retries, delivery
 receipts, and private provider errors never appear in this response. HTTP
@@ -99,8 +97,8 @@ errors use the Arkret Problem response described in the [OpenAPI document](./ope
 
 Stations revoke each formal registration through the signed
 `POST /_arkret/edge/push/registrations/apply` operation with `state: revoked`.
-The closed SDK request contains an opaque registration id, pairwise push target
-and Device id. It never contains an AccountId or principal DID. The Gateway
+The closed SDK request identifies the installed route by opaque registration id
+and pairwise push target. It excludes Device id, AccountId and principal DID. The Gateway
 terminalizes the provider route and returns the durable signed installation
 receipt; the Station verifies that receipt before completing its deactivation
 leg. Exact retries preserve the original request and receipt.

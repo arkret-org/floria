@@ -7,7 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::config::{AppConfig, Config};
 
-fn device() -> PushRegistrationRecord {
+fn device() -> GatewayRegistration {
     crate::pushkin::test_fixtures::device("com.example.web", "p256dh-key")
 }
 
@@ -22,7 +22,7 @@ fn subscription_push_key(endpoint: &str) -> String {
     .to_string()
 }
 
-fn network_device(endpoint: &str) -> PushRegistrationRecord {
+fn network_device(endpoint: &str) -> GatewayRegistration {
     crate::pushkin::test_fixtures::device("com.example.web", &subscription_push_key(endpoint))
 }
 
@@ -75,7 +75,7 @@ fn notification(_body: &str) -> PushNotificationEnvelope {
         wakeup_kind: Some("message".to_owned()),
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            device_id: device().device_id,
+            registration_id: device().registration_id,
         }],
         counts: Some(PushCounts {
             badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),

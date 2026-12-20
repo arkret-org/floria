@@ -6,24 +6,24 @@
 //! onto an envelope the others no longer use.
 
 use arkret_push::{
-    PushCountIndicator, PushCounts, PushNotificationEnvelope, PushRegistrationRecord,
-    PushRouteToken, PushRouteTokens,
+    PushCountIndicator, PushCounts, PushNotificationEnvelope, PushRouteToken, PushRouteTokens,
 };
 use arkret_wire::{EventId, MessageId, PushTargetId, StrandId};
 
+use crate::registrations::GatewayRegistration;
+
 /// The canonical single-device route every provider test dispatches to,
 /// parameterized only by the provider-specific app id and push key.
-pub(crate) fn device(app_id: &str, push_key: &str) -> PushRegistrationRecord {
+pub(crate) fn device(app_id: &str, push_key: &str) -> GatewayRegistration {
     serde_json::from_value(serde_json::json!({
-        "registration_id":"push_registration:test",
-        "account_id":{"station_id":"ak:did_core:web:station.example", "principal_id":"ak:did_core:web:alice.example"},
-        "device_id":"ak:device:0196419b-0000-7000-8000-000000000001",
+        "registration_id":"registration_test_00000000001",
         "push_gateway":"https://push.example/", "push_key":push_key,
         "platform":null, "app_id":app_id, "visible_notification_opt_in":false,
         "push_route_id":app_id,
         "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "salt_epoch_id":"epoch", "expires_at":null, "retained_push_targets":[]
-    })).unwrap()
+    }))
+    .unwrap()
 }
 
 /// The canonical notification envelope every provider test renders.
@@ -31,7 +31,7 @@ pub(crate) fn device(app_id: &str, push_key: &str) -> PushRegistrationRecord {
 /// `priority` and `user_is_target` are the only axes providers vary, so they
 /// stay explicit parameters instead of being copied into per-provider clones.
 pub(crate) fn notification(
-    devices: Vec<PushRegistrationRecord>,
+    devices: Vec<GatewayRegistration>,
     priority: Option<&str>,
     user_is_target: Option<bool>,
 ) -> PushNotificationEnvelope {
@@ -64,7 +64,7 @@ pub(crate) fn notification(
         devices: devices
             .into_iter()
             .map(|record| arkret_push::PushDeviceRoute {
-                device_id: record.device_id,
+                registration_id: record.registration_id,
             })
             .collect(),
         counts: Some(PushCounts {

@@ -18,7 +18,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::{Result, anyhow, bail};
-use arkret_push::{PushCounts, PushNotificationEnvelope, PushRegistrationRecord};
+use arkret_push::{PushCounts, PushNotificationEnvelope};
 use async_trait::async_trait;
 use globset::{Glob, GlobMatcher};
 use prometheus::register_int_counter_vec;
@@ -27,6 +27,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{NotificationContext, NotificationExt};
+use crate::registrations::GatewayRegistration;
 
 static INFLIGHT_LIMIT_DROP: LazyLock<prometheus::IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
@@ -63,13 +64,13 @@ pub trait Pushkin: Send + Sync {
     fn name(&self) -> &str;
     fn handles_app_id(&self, app_id: &str) -> bool;
     /// Adapters with a recipient-selected endpoint partition their provider budget by origin.
-    fn endpoint_origin(&self, _device: &PushRegistrationRecord) -> Option<String> {
+    fn endpoint_origin(&self, _device: &GatewayRegistration) -> Option<String> {
         None
     }
     async fn dispatch_notification(
         &self,
         notification: &PushNotificationEnvelope,
-        device: &PushRegistrationRecord,
+        device: &GatewayRegistration,
         context: &NotificationContext,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError>;
 }

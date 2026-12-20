@@ -82,7 +82,10 @@ async fn describe_endpoint_advertises_gateway_profile() {
         body["limits"]["x_floria_plaintext_visibility_class"],
         json!("blind-wakeup-only")
     );
-    assert_eq!(body["limits"]["x_floria_auth_modes"], json!(["service-id"]));
+    assert_eq!(
+        body["limits"]["x_floria_auth_modes"],
+        json!(["http-message-signature"])
+    );
     assert_eq!(
         body["limits"]["max_request_size_bytes"],
         json!(MAX_REQUEST_SIZE)
@@ -375,7 +378,7 @@ async fn notify_response_uses_standard_outcome_without_plaintext_tokens() {
 }
 
 #[tokio::test]
-async fn notify_response_conserves_every_requested_device_id() {
+async fn notify_response_conserves_every_requested_registration_id() {
     let service = test_service(vec![(
         "com.example.app",
         Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
@@ -384,9 +387,9 @@ async fn notify_response_conserves_every_requested_device_id() {
         device("com.example.app", "token-a"),
         device("com.example.app", "token-b"),
     ];
-    let requested_device_ids = devices
+    let requested_registration_ids = devices
         .iter()
-        .map(|device| device["device_id"].as_str().unwrap().to_owned())
+        .map(|device| device["registration_id"].as_str().unwrap().to_owned())
         .collect::<std::collections::HashSet<_>>();
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
@@ -399,13 +402,13 @@ async fn notify_response_conserves_every_requested_device_id() {
         .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
-    let outcome_device_ids = body
+    let outcome_registration_ids = body
         .outcomes
         .iter()
-        .map(|outcome| outcome.device_id.as_str().to_owned())
+        .map(|outcome| outcome.registration_id.as_str().to_owned())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(outcome_device_ids, requested_device_ids);
-    assert_eq!(body.outcomes.len(), requested_device_ids.len());
+    assert_eq!(outcome_registration_ids, requested_registration_ids);
+    assert_eq!(body.outcomes.len(), requested_registration_ids.len());
 }
 
 #[tokio::test]
