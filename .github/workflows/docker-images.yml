@@ -84,7 +84,7 @@ jobs:
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
           path: arkret-rust-sdk
-          ref: b1a7d84d2cef584f22a97bd406a8f3bfe355dc74
+          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
       - name: Set up Docker Buildx
