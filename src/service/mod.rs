@@ -29,8 +29,25 @@ fn notify_route(path: &'static str) -> Router {
         .delete(notify::notify_method_not_allowed)
 }
 
+#[handler]
+async fn discard_forwarding_headers(req: &mut Request) {
+    let names: Vec<_> = req
+        .headers()
+        .keys()
+        .filter(|name| {
+            matches!(name.as_str(), "forwarded" | "x-real-ip")
+                || name.as_str().starts_with("x-forwarded-")
+        })
+        .cloned()
+        .collect();
+    for name in names {
+        req.headers_mut().remove(name);
+    }
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
-    Router::with_hoop(affix_state::inject(state))
+    Router::with_hoop(discard_forwarding_headers)
+        .hoop(affix_state::inject(state))
         .hoop(operation_binding_middleware)
         .push(notify_route("_arkret/edge/push/notify"))
         .push(

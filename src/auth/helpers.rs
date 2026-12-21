@@ -46,34 +46,65 @@ pub(super) fn optional_header(req: &Request, name: &str) -> Option<String> {
 }
 
 pub(super) fn authority(req: &Request) -> Result<String, AuthFailure> {
-    req.header::<String>("host")
-        .or_else(|| req.uri().authority().map(|value| value.to_string()))
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| AuthFailure {
-            status: StatusCode::UNAUTHORIZED,
-            code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
-            message: "request authority is missing".to_owned(),
-        })
+    let invalid = || AuthFailure {
+        status: StatusCode::UNAUTHORIZED,
+        code: arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
+        message: "request authority is missing or ambiguous".to_owned(),
+    };
+    let mut hosts = req.headers().get_all("host").iter();
+    let host = hosts
+        .next()
+        .map(|value| value.to_str().map(str::trim))
+        .transpose()
+        .map_err(|_| invalid())?;
+    let absolute = req.uri().authority().map(|value| value.as_str());
+    if hosts.next().is_some()
+        || matches!((host, absolute), (Some(a), Some(b)) if !a.eq_ignore_ascii_case(b))
+    {
+        return Err(invalid());
+    }
+    absolute
+        .or(host)
+        .filter(|value| !value.is_empty() && !value.contains(['/', '?', '#', '@', ',', ' ', '\t']))
+        .map(str::to_owned)
+        .ok_or_else(invalid)
 }
 
 pub(super) fn target_uri(req: &Request) -> Result<String, AuthFailure> {
+    let authority = authority(req)?;
     if req.uri().scheme_str().is_some() && req.uri().authority().is_some() {
         return Ok(req.uri().to_string());
     }
 
-    let scheme = req
-        .header::<String>("x-forwarded-proto")
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "http".to_owned());
-    let authority = authority(req)?;
+    let scheme = req.scheme().as_str();
     let path_and_query = req
         .uri()
         .path_and_query()
         .map(|value| value.as_str().to_owned())
         .unwrap_or_else(|| req.uri().path().to_owned());
     Ok(format!("{scheme}://{authority}{path_and_query}"))
+}
+
+#[cfg(test)]
+#[test]
+fn untrusted_forwarding_cannot_rewrite_the_signed_target() {
+    let mut req = Request::new();
+    *req.uri_mut() = "/notify?part=2".parse().unwrap();
+    req.headers_mut()
+        .insert("host", "push.example".parse().unwrap());
+    let expected = target_uri(&req).unwrap();
+    req.headers_mut()
+        .insert("x-forwarded-proto", "forged".parse().unwrap());
+    req.headers_mut()
+        .insert("x-forwarded-host", "forged.example".parse().unwrap());
+    assert_eq!(target_uri(&req).unwrap(), expected);
+    assert!(expected.ends_with("://push.example/notify?part=2"));
+    *req.uri_mut() = "https://other.example/notify?part=2".parse().unwrap();
+    assert!(target_uri(&req).is_err());
+    *req.uri_mut() = "/notify?part=2".parse().unwrap();
+    req.headers_mut()
+        .append("host", "push.example".parse().unwrap());
+    assert!(target_uri(&req).is_err());
 }
 
 pub(super) fn is_truthy(value: &str) -> bool {

@@ -548,14 +548,10 @@ impl RegistrationHandoffStore {
             },
         };
         receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);
-        let detached = arkret_signatures::sign_ed25519_detached_jws(
+        receipt.proof.signature = Some(arkret_signatures::sign_native_ed25519(
             &self.signing_key,
             &receipt.proof_binding_bytes()?,
-        )?;
-        let bare = detached
-            .strip_prefix("eyJhbGciOiJFZDI1NTE5In0..")
-            .unwrap_or(&detached);
-        receipt.proof.signature = Some(bare.to_owned());
+        ));
         receipt.validate_for_handoff(request, source, &self.gateway_id)?;
         Ok(receipt)
     }

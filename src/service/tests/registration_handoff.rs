@@ -185,18 +185,17 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         receipt.proof.verification_method.as_str(),
         "did:web:push.example.com#receipt"
     );
-    arkret_signatures::Ed25519DetachedJwsVerifier::new()
-        .verify_detached_jws(
-            &receipt.proof.effective_detached_jws().unwrap(),
-            &receipt.proof_binding_bytes().unwrap(),
-            &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
-                bytes: SigningKey::from_bytes(&[7_u8; 32])
-                    .verifying_key()
-                    .to_bytes()
-                    .to_vec(),
-            },
-        )
-        .unwrap();
+    arkret_signatures::verify_ed25519_detached_jws_payload_proof(
+        &receipt.proof,
+        &receipt.proof_binding_bytes().unwrap(),
+        &arkret_signatures::PublicKeyMaterial::Ed25519Raw {
+            bytes: SigningKey::from_bytes(&[7_u8; 32])
+                .verifying_key()
+                .to_bytes()
+                .to_vec(),
+        },
+    )
+    .unwrap();
     assert!(
         store
             .resolve(
