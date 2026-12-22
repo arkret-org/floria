@@ -199,7 +199,7 @@ fn sanitizer_strips_private_notification_preferences() {
 }
 
 // ---------------------------------------------------------------------------
-// AKP-0007 Circle primitive — privacy invariants.
+// Circle primitive — privacy invariants.
 //
 // Scope routing rides opaque `route_tokens` only. Per
 // `push-notifications.md` §5.1 no raw Circle id, Realm id or

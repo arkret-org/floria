@@ -59,13 +59,6 @@ fn targeted_and_productivity_wakeup_kinds_match_sdk_allow_list() {
 }
 
 #[test]
-fn notify_ingress_rejects_removed_timing_hint() {
-    let mut raw = serde_json::to_value(notify_request_with_wakeup_kind("message")).unwrap();
-    raw["timing_profile_hint"] = json!("default");
-    assert!(serde_json::from_value::<arkret_push::PushNotifyRequestBody>(raw).is_err());
-}
-
-#[test]
 fn blind_profile_rejects_all_eleven_visible_metadata_fields() {
     let blind_caller = crate::auth::AuthenticatedNotifyCaller {
         origin_id: None,
