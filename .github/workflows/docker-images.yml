@@ -189,6 +189,7 @@ jobs:
         env:
           IMAGES: floria
           GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
           SHORT_SHA: ${{ needs.prepare.outputs.short }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
         run: bash .ci/publish-images.sh
