@@ -141,6 +141,7 @@ fn spawn_handoff_retry_worker(
             RetryWorkerConfig {
                 poll_interval: Duration::from_millis(5),
                 batch_item_count: 1,
+                dispatch_concurrency: 1,
             },
             shutdown_rx,
         )
@@ -186,6 +187,7 @@ async fn drain_one_handoff_retry(
             RetryWorkerConfig {
                 poll_interval: Duration::from_millis(5),
                 batch_item_count: 1,
+                dispatch_concurrency: 1,
             },
             shutdown_rx,
         )

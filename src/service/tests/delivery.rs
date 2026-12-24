@@ -416,6 +416,7 @@ async fn postgres_multi_process_mixed_device_replay() {
         RetryWorkerConfig {
             poll_interval: Duration::from_millis(5),
             batch_item_count: 2,
+            dispatch_concurrency: 2,
         },
         rx,
     ));

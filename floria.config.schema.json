@@ -393,6 +393,12 @@
               "minimum": 1,
               "type": "integer"
             },
+            "dispatch_concurrency": {
+              "default": 8,
+              "maximum": 8,
+              "minimum": 1,
+              "type": "integer"
+            },
             "encryption_key": {
               "default": "",
               "type": "string"

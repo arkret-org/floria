@@ -85,6 +85,7 @@ http {
     dead_letter_capacity 1024
     poll_interval_ms 1000
     batch_item_count 32
+    dispatch_concurrency 8
   }
 }
 

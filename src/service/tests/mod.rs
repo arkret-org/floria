@@ -283,6 +283,20 @@ pub(super) fn rejected(app_id: Option<&str>, push_key: &str) -> RejectedDevice {
     RejectedDevice::new(app_id, push_key)
 }
 
+async fn assert_problem_reason(
+    response: &mut Response,
+    status: StatusCode,
+    code: &str,
+    reason: &str,
+) -> Value {
+    assert_eq!(response.status_code, Some(status));
+    let body = response.take_json::<Value>().await.unwrap();
+    assert_eq!(body["status"], status.as_u16());
+    assert_eq!(body["type"], format!("https://arkret.org/problems/{code}"));
+    assert_eq!(body["reason_code"], reason);
+    body
+}
+
 pub(super) async fn assert_notify_error<T: ResponseExt + ?Sized>(
     response: &mut T,
     code: &str,

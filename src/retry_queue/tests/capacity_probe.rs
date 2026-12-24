@@ -4,16 +4,59 @@ use tokio_postgres::Client;
 
 use super::*;
 
-const BATCH: usize = 32;
-const WORKERS: usize = 4;
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "loads 110000 encrypted jobs into FLORIA_REGISTRATION_TEST_DATABASE_URL"]
 async fn postgres_capacity_probe() -> Result<()> {
+    run_cases(
+        &[10_000, 100_000],
+        4,
+        RetryWorkerConfig {
+            poll_interval: Duration::from_millis(10),
+            batch_item_count: 32,
+            dispatch_concurrency: 8,
+        },
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated FLORIA_REGISTRATION_TEST_DATABASE_URL"]
+async fn postgres_dispatch_controls() -> Result<()> {
+    let defaults = crate::config::NotifyRetryQueueConfig::default();
+    let baseline = RetryWorkerConfig {
+        poll_interval: Duration::from_millis(defaults.poll_interval_ms),
+        batch_item_count: defaults.batch_item_count as usize,
+        dispatch_concurrency: defaults.dispatch_concurrency as usize,
+    };
+    for config in [
+        baseline,
+        RetryWorkerConfig {
+            dispatch_concurrency: 2,
+            ..baseline
+        },
+        RetryWorkerConfig {
+            batch_item_count: 8,
+            ..baseline
+        },
+        RetryWorkerConfig {
+            poll_interval: Duration::from_millis(100),
+            ..baseline
+        },
+    ] {
+        run_cases(&[256], 1, config).await?;
+    }
+    Ok(())
+}
+
+async fn run_cases(
+    sizes: &[u32],
+    worker_count: usize,
+    worker_config: RetryWorkerConfig,
+) -> Result<()> {
     let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL")?;
     let (mut db, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await?;
     tokio::spawn(connection);
-    for size in [10_000, 100_000] {
+    for &size in sizes {
         let schema = format!("probe_{}", uuid::Uuid::new_v4().simple());
         let mut scoped = reqwest::Url::parse(&url)?;
         scoped
@@ -23,7 +66,7 @@ async fn postgres_capacity_probe() -> Result<()> {
             "CREATE SCHEMA {schema}; SET search_path TO {schema}"
         ))
         .await?;
-        let result = exercise(&mut db, scoped.as_str(), size).await;
+        let result = exercise(&mut db, scoped.as_str(), size, worker_count, worker_config).await;
         db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
             .await?;
         result?;
@@ -150,7 +193,13 @@ async fn sample(db: &Client, queue: &Arc<RetryQueue>, size: u32) -> Result<()> {
     Ok(())
 }
 
-async fn exercise(db: &mut Client, url: &str, size: u32) -> Result<()> {
+async fn exercise(
+    db: &mut Client,
+    url: &str,
+    size: u32,
+    worker_count: usize,
+    worker_config: RetryWorkerConfig,
+) -> Result<()> {
     let cipher = RetryQueueCipher::new(b"capacity-probe");
     let config = RetryQueueConfig {
         max_pending_jobs: size,
@@ -195,7 +244,10 @@ async fn exercise(db: &mut Client, url: &str, size: u32) -> Result<()> {
     let reserved = usage(db).await?.1;
     anyhow::ensure!(reserved == payload + i64::from(size) * 128);
     println!(
-        "size={size} batch={BATCH} workers={WORKERS} sql_load_ms={load_ms} payload_bytes={payload} reserved_bytes={reserved} storage_growth_bytes={}",
+        "size={size} batch={} workers={worker_count} lanes={} poll_ms={} sql_load_ms={load_ms} payload_bytes={payload} reserved_bytes={reserved} storage_growth_bytes={}",
+        worker_config.batch_item_count,
+        worker_config.dispatch_concurrency,
+        worker_config.poll_interval.as_millis(),
         storage_bytes(db).await? - baseline
     );
     sample(db, &queue, size).await?;
@@ -206,14 +258,11 @@ async fn exercise(db: &mut Client, url: &str, size: u32) -> Result<()> {
         .await?;
     let (shutdown, rx) = tokio::sync::watch::channel(false);
     let mut workers = tokio::task::JoinSet::new();
-    for _ in 0..WORKERS {
+    for _ in 0..worker_count {
         workers.spawn(run_worker(
             queue.clone(),
             state.clone(),
-            RetryWorkerConfig {
-                poll_interval: Duration::from_millis(10),
-                batch_item_count: BATCH,
-            },
+            worker_config,
             rx.clone(),
         ));
     }

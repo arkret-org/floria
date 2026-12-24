@@ -71,15 +71,13 @@ async fn internal_routes_fail_closed_when_auth_unconfigured() {
         .send(&service)
         .await;
 
-    assert_eq!(
-        response.status_code.unwrap(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let body: Value = response.take_json().await.unwrap();
-    assert_eq!(
-        body["type"],
-        json!("https://arkret.org/problems/service_unavailable")
-    );
+    let body = assert_problem_reason(
+        &mut response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "service_unavailable",
+    )
+    .await;
     assert_eq!(
         body["detail"],
         json!("internal endpoint authentication is not configured")
@@ -132,15 +130,13 @@ async fn internal_routes_accept_hashed_bearer_token() {
     .send(&service)
     .await;
 
-    assert_eq!(
-        response.status_code.unwrap(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let body: Value = response.take_json().await.unwrap();
-    assert_eq!(
-        body["type"],
-        json!("https://arkret.org/problems/service_unavailable")
-    );
+    let body = assert_problem_reason(
+        &mut response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "service_unavailable",
+    )
+    .await;
     assert_eq!(
         body["detail"],
         json!("notify receipt store is disabled; status lookup unavailable")
@@ -189,15 +185,13 @@ async fn dead_letters_returns_503_when_retry_queue_disabled() {
     ))
     .send(&service)
     .await;
-    assert_eq!(
-        response.status_code.unwrap(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let body: Value = response.take_json().await.unwrap();
-    assert_eq!(
-        body["type"],
-        json!("https://arkret.org/problems/service_unavailable")
-    );
+    let body = assert_problem_reason(
+        &mut response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "service_unavailable",
+    )
+    .await;
     assert_eq!(
         body["detail"],
         json!("notify retry queue is disabled; dead-letter snapshot unavailable")

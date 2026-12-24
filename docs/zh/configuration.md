@@ -136,6 +136,8 @@ http {
 
 `push_hint` 必须是 body-free 的唤醒提示。floria 只负责派生唤醒，不是事件或未读状态的 canonical truth。未获得 plaintext metadata 权限时，`sender_actor_display_name`、`strand_name`、`space_name`、`sender`、`target_did`，以及 notification/default payload 内容里嵌套的 `did:` 字面量都会被拒绝。notify 请求使用当前 `push_target_id`、`wakeup_kind`、`timing_profile_hint` 和 `push_key` 字段；未知 notification 字段会被 wire model 拒绝。所有副本须共用同一套 Floria PostgreSQL 数据库和队列密钥。启动时需配置 `http.notify_retry_queue.postgres_url` 和 `encryption_key_file`，也可使用注册交接库和由其加密密钥派生的队列密钥。轮换密钥前应排空任务。回执至少保留 24 小时，503 表示结果未知，应以原键原体重放。在厂商接收后、本地确认前中断可能重复派发。
 
+每个 PostgreSQL 重试 worker 使用 `dispatch_concurrency` 条通道，可选 1 至 8，默认 8。每通道一次租用一个任务，每轮最多处理 `batch_item_count` 个任务，未满批次时等待 `poll_interval_ms` 毫秒。按全部副本的并发量核对供应商和连接池容量。
+
 所有副本应使用相同的 `http.notify_retry_queue` 限额。每个网关的 `max_pending_jobs` 默认值为 100,000 个设备任务，`max_pending_bytes` 默认为 536,870,912 字节。每项按编码后的密文长度加 128 字节重试余量预留。延时和租约中的任务仍占用额度，派发成功、进入死信或隔离后释放。回执、终态记录和 PostgreSQL 自身开销另占磁盘空间。监控队列深度时可同时查看 `floria_retry_queue_reserved_bytes`。
 
 任一额度不足，本次请求不会新增任务。HTTP 200 回执把原本可接管的设备标为 `rejected`，给出 `rate_limited` 和 `retry_after_ms`，其余拒绝原因不变。原键原体重放仍返回已保存的判定。等待指定时间后，只为受限设备换新键重试。注册库故障时，工作进程按带抖动的指数退避暂停领取，不消耗厂商重试次数。厂商临时故障只延迟对应任务。

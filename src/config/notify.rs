@@ -112,6 +112,8 @@ pub struct NotifyRetryQueueConfig {
     pub dead_letter_capacity: u32,
     pub poll_interval_ms: u64,
     pub batch_item_count: u32,
+    /// Concurrent one-job PostgreSQL leases per worker.
+    pub dispatch_concurrency: u32,
     /// Encryption key for durable notification jobs.
     pub encryption_key: String,
     /// Path to a file containing the AEAD key material. Mutually
@@ -135,6 +137,7 @@ impl Default for NotifyRetryQueueConfig {
             dead_letter_capacity: 1024,
             poll_interval_ms: 1_000,
             batch_item_count: 32,
+            dispatch_concurrency: 8,
             encryption_key: String::new(),
             encryption_key_file: None,
             grace_period_secs: 30,
@@ -180,6 +183,9 @@ impl NotifyRetryQueueConfig {
         if self.poll_interval_ms < 100 {
             bail!("http.notify_retry_queue.poll_interval_ms must be >= 100");
         }
+        if !(1..=8).contains(&self.dispatch_concurrency) {
+            bail!("http.notify_retry_queue.dispatch_concurrency must be in 1..=8");
+        }
         if self.batch_item_count == 0 {
             bail!("http.notify_retry_queue.batch_item_count must be >= 1");
         }
@@ -214,6 +220,17 @@ impl NotifyRetryQueueConfig {
 #[cfg(test)]
 #[test]
 fn worker_limits_match_config_schema() {
+    for dispatch_concurrency in [0, 1, 2, 8, 9] {
+        let config = NotifyRetryQueueConfig {
+            dispatch_concurrency,
+            batch_item_count: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            config.validate().is_ok(),
+            (1..=8).contains(&dispatch_concurrency)
+        );
+    }
     for ms in [0, 1, 49, 50, 75, 99, 100, 101] {
         let config = NotifyRetryQueueConfig {
             poll_interval_ms: ms,

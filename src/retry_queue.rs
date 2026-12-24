@@ -424,6 +424,7 @@ fn now_unix_ms() -> u64 {
 pub struct RetryWorkerConfig {
     pub poll_interval: Duration,
     pub batch_item_count: usize,
+    pub dispatch_concurrency: usize,
 }
 
 pub async fn run_worker(
@@ -436,7 +437,7 @@ pub async fn run_worker(
         // Each lane claims only when ready to dispatch. Leave pool capacity
         // for admissions, lease checkpoints and settlement under load.
         let mut workers = tokio::task::JoinSet::new();
-        for _ in 0..config.batch_item_count.clamp(1, 8) {
+        for _ in 0..config.dispatch_concurrency.clamp(1, 8) {
             workers.spawn(process_jobs(
                 queue.clone(),
                 state.clone(),

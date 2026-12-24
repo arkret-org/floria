@@ -434,39 +434,34 @@ async fn notify_rejects_operation_id_in_body() {
 async fn notify_method_not_allowed_returns_problem_details() {
     let service = test_service(vec![]);
 
-    let mut get_response = TestClient::get("http://127.0.0.1/_arkret/edge/push/notify")
-        .send(&service)
+    let url = "http://127.0.0.1/_arkret/edge/push/notify";
+    for request in [
+        TestClient::get(url),
+        TestClient::put(url),
+        TestClient::delete(url),
+    ] {
+        let mut response = request.send(&service).await;
+        assert_eq!(
+            response
+                .headers()
+                .get("allow")
+                .and_then(|value| value.to_str().ok()),
+            Some("POST")
+        );
+        let problem = assert_problem_reason(
+            &mut response,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "invalid_request",
+            "method_not_allowed",
+        )
         .await;
-    assert_eq!(
-        get_response.status_code.unwrap(),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
-    assert_eq!(
-        get_response
-            .headers()
-            .get("allow")
-            .and_then(|value| value.to_str().ok()),
-        Some("POST")
-    );
-    assert_notify_error(&mut get_response, "method_not_allowed", true).await;
-
-    let mut put_response = TestClient::put("http://127.0.0.1/_arkret/edge/push/notify")
-        .send(&service)
-        .await;
-    assert_eq!(
-        put_response.status_code.unwrap(),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
-    assert_notify_error(&mut put_response, "method_not_allowed", true).await;
-
-    let mut delete_response = TestClient::delete("http://127.0.0.1/_arkret/edge/push/notify")
-        .send(&service)
-        .await;
-    assert_eq!(
-        delete_response.status_code.unwrap(),
-        StatusCode::METHOD_NOT_ALLOWED
-    );
-    assert_notify_error(&mut delete_response, "method_not_allowed", true).await;
+        assert_eq!(problem["detail"], "method not allowed");
+        assert!(
+            problem["instance"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
+    }
 }
 
 #[tokio::test]
@@ -568,7 +563,6 @@ async fn describe_validates_service_kind_query_parameter() {
     let mut wrong = TestClient::get("http://127.0.0.1/_arkret/describe?service_kind=station")
         .send(&service)
         .await;
-    assert_eq!(wrong.status_code.unwrap(), StatusCode::BAD_REQUEST);
     let content_type = wrong
         .headers()
         .get("content-type")
@@ -579,11 +573,13 @@ async fn describe_validates_service_kind_query_parameter() {
         content_type.contains("application/problem+json"),
         "{content_type}"
     );
-    let body: Value = wrong.take_json().await.unwrap();
-    assert_eq!(
-        body["type"],
-        json!("https://arkret.org/problems/param_invalid")
-    );
+    assert_problem_reason(
+        &mut wrong,
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "param_invalid",
+    )
+    .await;
 }
 
 #[tokio::test]

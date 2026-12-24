@@ -291,12 +291,13 @@ async fn handoff_route_is_gated_when_unadvertised_and_rejects_unsigned_when_enab
         .json(&body())
         .send(&disabled_service)
         .await;
-    assert_eq!(disabled.status_code.unwrap(), StatusCode::NOT_FOUND);
-    let disabled_problem = disabled.take_json::<Value>().await.unwrap();
-    assert_eq!(
-        disabled_problem["type"],
-        json!("https://arkret.org/problems/unrecognized_endpoint")
-    );
+    assert_problem_reason(
+        &mut disabled,
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "unrecognized_endpoint",
+    )
+    .await;
 
     let resolution = test_gateway_service_resolution();
     let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::new())));
@@ -325,8 +326,10 @@ async fn handoff_route_is_gated_when_unadvertised_and_rejects_unsigned_when_enab
 
     assert_eq!(response.status_code.unwrap(), StatusCode::UNAUTHORIZED);
     let problem = response.take_json::<Value>().await.unwrap();
-    assert!(
-        problem.to_string().contains("unauthenticated"),
-        "unexpected problem body: {problem}"
+    assert_eq!(problem["status"], StatusCode::UNAUTHORIZED.as_u16());
+    assert_eq!(
+        problem["type"],
+        "https://arkret.org/problems/unauthenticated"
     );
+    assert!(problem.get("reason_code").is_none());
 }

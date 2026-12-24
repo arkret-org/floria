@@ -185,6 +185,7 @@ async fn run((config, path): (Config, std::path::PathBuf)) -> Result<()> {
     let worker_config = floria::retry_queue::RetryWorkerConfig {
         poll_interval: std::time::Duration::from_millis(queue_config.poll_interval_ms),
         batch_item_count: queue_config.batch_item_count as usize,
+        dispatch_concurrency: queue_config.dispatch_concurrency as usize,
     };
     let grace = queue_config.grace_period();
     let router = Arc::new(build_router_with_access_log(

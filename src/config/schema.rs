@@ -140,6 +140,7 @@ fn http_schema() -> Value {
                     "dead_letter_capacity": {"type": "integer", "minimum": 1, "default": 1024},
                     "poll_interval_ms": {"type": "integer", "minimum": 100, "default": 1000},
                     "batch_item_count": {"type": "integer", "minimum": 1, "default": 32},
+                    "dispatch_concurrency": {"type": "integer", "minimum": 1, "maximum": 8, "default": 8},
                     "encryption_key": {"type": "string", "default": ""},
                     "encryption_key_file": {"type": ["string", "null"]},
                     "grace_period_secs": {"type": "integer", "minimum": 1, "default": 30}
