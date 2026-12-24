@@ -185,7 +185,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         receipt.proof.verification_method.as_str(),
         "did:web:push.example.com#receipt"
     );
-    arkret_signatures::verify_ed25519_detached_jws_payload_proof(
+    arkret_signatures::verify_ed25519_payload_proof(
         &receipt.proof,
         &receipt.proof_binding_bytes().unwrap(),
         &arkret_signatures::PublicKeyMaterial::Ed25519Raw {

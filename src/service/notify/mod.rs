@@ -55,7 +55,7 @@ pub(super) async fn notify_method_not_allowed(res: &mut Response) {
     finish_error(
         res,
         StatusCode::METHOD_NOT_ALLOWED,
-        arkret_wire::error_codes::ErrorCode::METHOD_NOT_ALLOWED,
+        arkret_wire::ReasonCode::METHOD_NOT_ALLOWED,
         "method not allowed",
         None,
         None,

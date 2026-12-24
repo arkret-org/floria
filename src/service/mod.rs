@@ -161,7 +161,7 @@ async fn operation_binding_middleware(
             res,
             StatusCode::NOT_FOUND,
             arkret_wire::Problem::from_code(
-                arkret_wire::error_codes::ErrorCode::UNRECOGNIZED_ENDPOINT,
+                arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
                 format!(
                     "operation `{}` is not enabled on this service",
                     operation.as_str()

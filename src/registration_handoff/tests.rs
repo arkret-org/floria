@@ -1,4 +1,4 @@
-use arkret_signatures::{PublicKeyMaterial, verify_ed25519_detached_jws_payload_proof};
+use arkret_signatures::{PublicKeyMaterial, verify_ed25519_payload_proof};
 
 use super::*;
 
@@ -42,7 +42,7 @@ fn receipt_signs_the_sdk_owned_binding() {
     receipt
         .validate_for_handoff(&request, &source, &store.gateway_id)
         .unwrap();
-    verify_ed25519_detached_jws_payload_proof(
+    verify_ed25519_payload_proof(
         &receipt.proof,
         &receipt.proof_binding_bytes().unwrap(),
         &PublicKeyMaterial::Ed25519Raw {

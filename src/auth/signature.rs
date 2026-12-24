@@ -122,7 +122,7 @@ fn map_signature_input_error(err: SignatureError) -> AuthFailure {
     let code = match &err {
         SignatureError::MissingSignatureInputParameter("nonce")
         | SignatureError::InvalidSignatureInputParameter("nonce") => {
-            arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID
+            arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID
         }
         _ => arkret_wire::error_codes::ErrorCode::SIGNATURE_INVALID,
     };
@@ -229,7 +229,7 @@ pub(super) async fn verify_nonce_freshness(
         );
         return Err(AuthFailure {
             status: StatusCode::SERVICE_UNAVAILABLE,
-            code: arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            code: arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             message: "replay protection is not configured".to_owned(),
         });
     };
@@ -254,7 +254,7 @@ pub(super) async fn verify_nonce_freshness(
             );
             Err(AuthFailure {
                 status: StatusCode::UNAUTHORIZED,
-                code: arkret_wire::error_codes::ErrorCode::HTTP_SIGNATURE_INVALID,
+                code: arkret_wire::ReasonCode::HTTP_SIGNATURE_INVALID,
                 message: "HTTP Message Signature has already been observed (replay)".to_owned(),
             })
         }
@@ -266,7 +266,7 @@ pub(super) async fn verify_nonce_freshness(
             );
             Err(AuthFailure {
                 status: StatusCode::SERVICE_UNAVAILABLE,
-                code: arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+                code: arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
                 message: "replay protection backend is unavailable".to_owned(),
             })
         }

@@ -42,7 +42,7 @@ pub(super) async fn require_internal_auth(
         finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             "internal endpoint authentication is not configured",
             None,
             None,
@@ -133,7 +133,7 @@ pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut 
         finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             "notify receipt store is disabled; status lookup unavailable",
             None,
             None,
@@ -152,7 +152,7 @@ pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut 
         Err(_) => finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             "receipt lookup failed",
             None,
             None,
@@ -228,7 +228,7 @@ pub(super) async fn push_dead_letters(req: &mut Request, depot: &mut Depot, res:
         finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             "notify retry queue is disabled; dead-letter snapshot unavailable",
             None,
             None,
@@ -240,7 +240,7 @@ pub(super) async fn push_dead_letters(req: &mut Request, depot: &mut Depot, res:
         finish_error(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::error_codes::ErrorCode::SERVICE_UNAVAILABLE,
+            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
             "dead letter lookup failed",
             None,
             None,

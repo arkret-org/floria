@@ -544,7 +544,6 @@ impl RegistrationHandoffStore {
                 audience: Some(Audience::Single(source.as_str().to_owned())),
                 proof_purpose: None,
                 signature: Some(arkret_canonical::base64url_encode([0_u8; 64])),
-                jws: None,
             },
         };
         receipt.proof.payload_digest = Some(receipt.expected_payload_digest()?);

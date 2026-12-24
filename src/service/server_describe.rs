@@ -68,7 +68,7 @@ pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Res
             res,
             StatusCode::BAD_REQUEST,
             arkret_wire::Problem::from_code(
-                arkret_wire::error_codes::ErrorCode::PARAM_INVALID,
+                arkret_wire::ReasonCode::PARAM_INVALID,
                 format!(
                     "service_kind `{requested_kind}` is not served by {}",
                     ServiceKind::PushGateway.as_str()
