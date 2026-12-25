@@ -685,11 +685,10 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         "",
     );
     let mut second = job.clone();
-    second.notification.devices[0].push_registration_handle =
-        serde_json::from_value(serde_json::json!(
-            "registration_0196419b000070008000000000000002"
-        ))
-        .unwrap();
+    second.notification.devices[0].push_registration_handle = serde_json::from_value(
+        serde_json::json!("registration_0196419b000070008000000000000002"),
+    )
+    .unwrap();
     let response = PushNotifyHttpResponse::new(
         "req",
         job.notification.push_target_id.clone().unwrap(),

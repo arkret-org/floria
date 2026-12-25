@@ -586,11 +586,8 @@ async fn deliver(
     ) else {
         return Ok(Action::Dead);
     };
-    let lookup = state.resolve_registration(
-        &job.source_id,
-        target,
-        &requested.push_registration_handle,
-    );
+    let lookup =
+        state.resolve_registration(&job.source_id, target, &requested.push_registration_handle);
     let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
         Ok(Ok(Some(d)))
             if d.push_registration_handle == requested.push_registration_handle

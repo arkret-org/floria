@@ -82,19 +82,11 @@ fn provider_route_ciphertext_is_bound_to_tenant_and_registration() {
         expires_at,
     };
     let handle = "registration_0123456789abcdef";
-    let sealed = store
-        .seal_route(&source_a, handle, &route)
-        .unwrap();
+    let sealed = store.seal_route(&source_a, handle, &route).unwrap();
 
-    let opened = store
-        .open_route(&source_a, handle, &sealed)
-        .unwrap();
+    let opened = store.open_route(&source_a, handle, &sealed).unwrap();
     assert_eq!(opened.push_key.as_str(), "provider-secret");
-    assert!(
-        store
-            .open_route(&source_b, handle, &sealed)
-            .is_err()
-    );
+    assert!(store.open_route(&source_b, handle, &sealed).is_err());
     assert!(
         store
             .open_route(&source_a, "registration_fedcba9876543210", &sealed)
