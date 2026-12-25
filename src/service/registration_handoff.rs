@@ -104,7 +104,7 @@ pub(super) async fn apply(req: &mut Request, depot: &mut Depot, res: &mut Respon
         reject(
             res,
             StatusCode::SERVICE_UNAVAILABLE,
-            arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
+            arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
             "public registration handoff is not configured",
             &request_id,
             started,
@@ -133,7 +133,7 @@ pub(super) async fn apply(req: &mut Request, depot: &mut Depot, res: &mut Respon
             reject(
                 res,
                 StatusCode::SERVICE_UNAVAILABLE,
-                arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
+                arkret_wire::error_codes::ErrorCode::TEMPORARILY_UNAVAILABLE,
                 "registration handoff storage is unavailable",
                 &request_id,
                 started,
