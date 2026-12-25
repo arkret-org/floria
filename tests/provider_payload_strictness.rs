@@ -162,7 +162,10 @@ fn sanitizer_strips_private_notification_preferences() {
             "enabled": true,
             "schedule": { "timezone": "Asia/Shanghai" },
         },
-        "push_rules": [{ "rule_id": "quiet-hours" }],
+        "push_rules": [{ "rule_key": "quiet-hours" }],
+        "push_registration_handle": "registration_provider-tests",
+        "supersedes_push_registration_handle": "registration_provider-old",
+        "push_route": "com.example.app",
         "snooze": {
             "snooze_expires_at": "2026-06-07T09:00:00.000Z",
             "target_ref": "opaque-target-ref",
@@ -183,6 +186,9 @@ fn sanitizer_strips_private_notification_preferences() {
         "dnd",
         "dnd_schedule",
         "push_rules",
+        "push_registration_handle",
+        "supersedes_push_registration_handle",
+        "push_route",
         "snooze",
         "snooze_expires_at",
         "snooze_until",
@@ -453,7 +459,7 @@ fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> V
         "wakeup_kind": "message",
 
         "devices": [{
-            "registration_id": "registration_provider-tests"
+            "push_registration_handle": "registration_provider-tests"
         }]
     });
     let obj = notification.as_object_mut().unwrap();
@@ -469,7 +475,7 @@ fn blind_payload(extra_notification_fields: serde_json::Map<String, Value>) -> V
         obj.insert("sender_actor_id".into(),json!({"kind":"account","account_id":{"principal_id":"ak:did_core:web:alice.example","station_id":"ak:did_core:web:station.example"}}));
     }
     obj.extend(extra_notification_fields);
-    // The push notify endpoint schema keeps transport fields (operation_id / origin_id /
+    // The push notify endpoint schema keeps transport fields (operation / origin_id /
     // destination_id) ride HTTP headers, not the body.
     notification
 }
@@ -572,7 +578,8 @@ async fn notify_visible_profile_requires_device_visible_opt_in() {
         .clone(),
     );
 
-    body["devices"][0]["registration_id"] = json!("registration_provider-no-visible-consent");
+    body["devices"][0]["push_registration_handle"] =
+        json!("registration_provider-no-visible-consent");
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&body)
         .send(&service)
@@ -654,10 +661,10 @@ async fn test_registration_directory_for_device(
         .expect("set an isolated Coland-initialized registration test database");
     let source: arkret_wire::DidCoreId = "ak:did_core:web:sync.example.com".parse().unwrap();
     let record: arkret_push::PushRegistrationRecord = serde_json::from_value(json!({
-        "registration_id": if opt_in {"registration_provider-tests"} else {"registration_provider-no-visible-consent"}, "account_id":{"principal_id":"ak:did_core:web:provider-fixture.example", "station_id":source},
+        "push_registration_handle": if opt_in {"registration_provider-tests"} else {"registration_provider-no-visible-consent"}, "account_id":{"principal_id":"ak:did_core:web:provider-fixture.example", "station_id":source},
         "device_id": if opt_in {"ak:device:0196419b-0000-7000-8000-000000000a11"} else {"ak:device:0196419b-0000-7000-8000-000000000a12"}, "push_gateway":"http://127.0.0.1:5000/",
         "push_key":"device-token", "platform":null, "app_id":"com.example.app", "visible_notification_opt_in":opt_in,
-        "push_route_id":"com.example.app", "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
+        "push_route":"com.example.app", "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "salt_epoch_id":"fixture", "expires_at":null, "retained_push_targets":[]
     })).unwrap();
     let authorization = serde_json::to_string(&serde_json::json!({
@@ -687,7 +694,7 @@ async fn test_registration_directory_for_device(
             transaction
                 .query_one(
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                    &[&record.registration_id.as_str()],
+                    &[&record.push_registration_handle.as_str()],
                 )
                 .await?;
             transaction
@@ -697,7 +704,7 @@ async fn test_registration_directory_for_device(
              VALUES ($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb)
              ON CONFLICT(id) DO UPDATE SET payload=EXCLUDED.payload",
                     &[
-                        &record.registration_id.as_str(),
+                        &record.push_registration_handle.as_str(),
                         &record.account_id.principal_id.as_str(),
                         &record.device_id.as_str(),
                         &record.push_gateway,

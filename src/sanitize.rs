@@ -6,10 +6,19 @@
 
 use arkret_push::blind_payload_sanitizer as sdk;
 
+const FLORIA_FORBIDDEN_EGRESS_KEYS: &[&str] = &[
+    "push_registration_handle",
+    "supersedes_push_registration_handle",
+    "push_route",
+];
+
 /// Returns `true` if `key` must be stripped before a provider sees it:
 /// the shared routing/audit strip set or the forbidden blind-payload set.
 pub fn is_forbidden_egress_key(key: &str) -> bool {
     sdk::is_forbidden_provider_egress_key(key)
+        || FLORIA_FORBIDDEN_EGRESS_KEYS
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(key))
 }
 
 /// Recursively remove every **strip-only** routing/audit name
@@ -31,6 +40,7 @@ pub fn strip_egress_only_keys(value: &mut serde_json::Value) {
     fn is_strip_only(key: &str) -> bool {
         sdk::PROVIDER_EGRESS_STRIP_KEYS
             .iter()
+            .chain(FLORIA_FORBIDDEN_EGRESS_KEYS.iter())
             .any(|name| name.eq_ignore_ascii_case(key))
     }
     match value {
@@ -108,8 +118,11 @@ mod tests {
     #[test]
     fn egress_strips_sdk_and_strip_only_keys() {
         // Strip-only routing/audit names are egress-stripped.
-        assert!(is_forbidden_egress_key("registration_id"));
-        assert!(is_forbidden_egress_key("supersedes_registration_id"));
+        assert!(is_forbidden_egress_key("push_registration_handle"));
+        assert!(is_forbidden_egress_key(
+            "supersedes_push_registration_handle"
+        ));
+        assert!(is_forbidden_egress_key("push_route"));
         assert!(is_forbidden_egress_key("route_tokens"));
         assert!(is_forbidden_egress_key("scope_route_token"));
         // SDK-covered names are egress-stripped.

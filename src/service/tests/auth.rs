@@ -216,7 +216,7 @@ async fn anonymous_notify_cannot_reach_registration_or_metadata_policy() {
     let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
         .add_header("Idempotency-Key", "fixture", true)
         .json(&visible_payload(vec![json!({
-            "registration_id": "registration_0196419b-0000-7000-8000-fffffffffffd"
+            "push_registration_handle": "registration_0196419b-0000-7000-8000-fffffffffffd"
         })]))
         .send(&service)
         .await;

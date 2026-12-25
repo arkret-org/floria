@@ -75,7 +75,7 @@ fn notification(_body: &str) -> PushNotificationEnvelope {
         wakeup_kind: Some("message".to_owned()),
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            registration_id: device().registration_id,
+            push_registration_handle: device().push_registration_handle,
         }],
         counts: Some(PushCounts {
             badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),

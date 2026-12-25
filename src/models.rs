@@ -295,7 +295,7 @@ mod tests {
                         "realm_route_token": "realm_route_token_000000001"
                     },
                     "devices": [{
-                        "registration_id": "registration_0196419b000070008000000000000004"
+                        "push_registration_handle": "registration_0196419b000070008000000000000004"
                     }]
             }))
             .unwrap();
@@ -315,7 +315,7 @@ mod tests {
     #[test]
     fn notify_envelope_rejects_transport_fields_in_body() {
         for field in [
-            "operation_id",
+            "operation",
             "idempotency_key",
             "origin_id",
             "destination_id",

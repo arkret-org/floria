@@ -67,7 +67,7 @@ impl crate::pushkin::Pushkin for RejectingPushkin {
 }
 
 fn test_notification() -> arkret_push::PushNotificationEnvelope {
-    serde_json::from_value(serde_json::json!({"push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8", "wakeup_kind":"message", "devices":[{"registration_id":"registration_0196419b000070008000000000000001"}]})).unwrap()
+    serde_json::from_value(serde_json::json!({"push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8", "wakeup_kind":"message", "devices":[{"push_registration_handle":"registration_0196419b000070008000000000000001"}]})).unwrap()
 }
 
 async fn isolated_handoff_store(
@@ -101,19 +101,19 @@ async fn isolated_handoff_store(
 }
 
 fn active_handoff_request(
-    registration_id: impl serde::Serialize,
+    push_registration_handle: impl serde::Serialize,
     push_key: &str,
-    supersedes_registration_id: Option<&arkret_push::PushRegistrationId>,
+    supersedes_push_registration_handle: Option<&arkret_push::PushRegistrationId>,
 ) -> PushRegistrationHandoffRequestBody {
     serde_json::from_value(serde_json::json!({
-        "registration_id": registration_id,
+        "push_registration_handle": push_registration_handle,
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "state": "active",
         "push_key": push_key,
         "platform": "apns",
         "app_id": "org.arkret.fixture",
         "visible_notification_opted_in": false,
-        "supersedes_registration_id": supersedes_registration_id
+        "supersedes_push_registration_handle": supersedes_push_registration_handle
     }))
     .unwrap()
 }
@@ -153,7 +153,7 @@ fn spawn_handoff_retry_worker(
 async fn drain_one_handoff_retry(
     store: Arc<crate::registration_handoff::RegistrationHandoffStore>,
     source: arkret_wire::DidCoreId,
-    registration_id: &str,
+    push_registration_handle: &str,
     expect_dispatches: usize,
 ) -> (usize, usize) {
     let queue = Arc::new(RetryQueue::memory(RetryQueueConfig::default()));
@@ -165,8 +165,8 @@ async fn drain_one_handoff_retry(
         Duration::ZERO,
         "push provider temporary failure",
     );
-    job.notification.devices[0].registration_id =
-        arkret_push::PushRegistrationId::new(registration_id).unwrap();
+    job.notification.devices[0].push_registration_handle =
+        arkret_push::PushRegistrationId::new(push_registration_handle).unwrap();
     queue.enqueue(job);
     let calls = Arc::new(AtomicUsize::new(0));
     let registry = Arc::new(crate::pushkin::PushkinRegistry::new(HashMap::from([(
@@ -242,7 +242,7 @@ async fn handoff_retry_uses_exact_source_and_honors_revocation() {
     ))
     .unwrap();
     let request: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
-        "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
+        "push_registration_handle": format!("registration_{}", uuid::Uuid::new_v4().simple()),
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "state": "active",
         "push_key": "provider-secret-never-persisted-in-retry",
@@ -260,7 +260,7 @@ async fn handoff_retry_uses_exact_source_and_honors_revocation() {
         drain_one_handoff_retry(
             store.clone(),
             source.clone(),
-            request.registration_id().as_str(),
+            request.push_registration_handle().as_str(),
             1
         )
         .await,
@@ -277,7 +277,7 @@ async fn handoff_retry_uses_exact_source_and_honors_revocation() {
         drain_one_handoff_retry(
             store.clone(),
             other_source,
-            request.registration_id().as_str(),
+            request.push_registration_handle().as_str(),
             0
         )
         .await,
@@ -286,14 +286,20 @@ async fn handoff_retry_uses_exact_source_and_honors_revocation() {
     );
 
     let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
-        "registration_id": request.registration_id(),
+        "push_registration_handle": request.push_registration_handle(),
         "push_target_id": request.push_target_id(),
         "state": "revoked"
     }))
     .unwrap();
     store.apply(source.clone(), gateway, revoked).await.unwrap();
     assert_eq!(
-        drain_one_handoff_retry(store, source, request.registration_id().as_str(), 0).await,
+        drain_one_handoff_retry(
+            store,
+            source,
+            request.push_registration_handle().as_str(),
+            0
+        )
+        .await,
         (0, 1),
         "a revoked route must be rejected before provider dispatch"
     );
@@ -328,7 +334,8 @@ async fn provider_rejection_durably_tombstones_handoff_before_dead_letter() {
         Duration::ZERO,
         "push provider temporary failure",
     );
-    job.notification.devices[0].registration_id = request.registration_id().clone();
+    job.notification.devices[0].push_registration_handle =
+        request.push_registration_handle().clone();
     queue.enqueue(job);
     let calls = Arc::new(AtomicUsize::new(0));
     let (shutdown_tx, handle) = spawn_handoff_retry_worker(
@@ -356,7 +363,7 @@ async fn provider_rejection_durably_tombstones_handoff_before_dead_letter() {
             .resolve(
                 &source,
                 request.push_target_id(),
-                request.registration_id(),
+                request.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -395,7 +402,8 @@ async fn stale_retry_rejection_cannot_tombstone_a_successor_registration() {
         Duration::ZERO,
         "push provider temporary failure",
     );
-    job.notification.devices[0].registration_id = predecessor.registration_id().clone();
+    job.notification.devices[0].push_registration_handle =
+        predecessor.push_registration_handle().clone();
     queue.enqueue(job);
     let started = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
@@ -418,7 +426,7 @@ async fn stale_retry_rejection_cannot_tombstone_a_successor_registration() {
     let successor = active_handoff_request(
         format!("registration_{}", uuid::Uuid::new_v4().simple()),
         "successor-provider-secret",
-        Some(predecessor.registration_id()),
+        Some(predecessor.push_registration_handle()),
     );
     store
         .apply(source.clone(), gateway, successor.clone())
@@ -439,15 +447,15 @@ async fn stale_retry_rejection_cannot_tombstone_a_successor_registration() {
         .resolve(
             &source,
             successor.push_target_id(),
-            successor.registration_id(),
+            successor.push_registration_handle(),
             "https://gateway.example/",
         )
         .await
         .unwrap()
         .expect("successor must remain active");
     assert_eq!(
-        current.registration_id.as_str(),
-        successor.registration_id().as_str()
+        current.push_registration_handle.as_str(),
+        successor.push_registration_handle().as_str()
     );
     assert_eq!(current.push_key.as_str(), "successor-provider-secret");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -486,7 +494,8 @@ async fn tombstone_storage_failure_requeues_instead_of_dead_lettering() {
         Duration::ZERO,
         "push provider temporary failure",
     );
-    job.notification.devices[0].registration_id = request.registration_id().clone();
+    job.notification.devices[0].push_registration_handle =
+        request.push_registration_handle().clone();
     queue.enqueue(job);
     let started = Arc::new(tokio::sync::Semaphore::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
@@ -572,7 +581,7 @@ async fn postgres_concurrent_admission_and_stable_overload_receipts() {
     let b = Arc::new(open(1, bytes * 2).await.unwrap());
     let limited = Arc::new(open(2, bytes - 1).await.unwrap());
     let exact = Arc::new(open(2, bytes).await.unwrap());
-    let id = job.notification.devices[0].registration_id.clone();
+    let id = job.notification.devices[0].push_registration_handle.clone();
     let invalid = Outcome::rejected(
         serde_json::from_value(serde_json::json!(
             "registration_0196419b000070008000000000000002"
@@ -676,17 +685,18 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         "",
     );
     let mut second = job.clone();
-    second.notification.devices[0].registration_id = serde_json::from_value(serde_json::json!(
-        "registration_0196419b000070008000000000000002"
-    ))
-    .unwrap();
+    second.notification.devices[0].push_registration_handle =
+        serde_json::from_value(serde_json::json!(
+            "registration_0196419b000070008000000000000002"
+        ))
+        .unwrap();
     let response = PushNotifyHttpResponse::new(
         "req",
         job.notification.push_target_id.clone().unwrap(),
         [&job, &second]
             .map(|j| {
                 arkret_push::PushGatewaySubmissionOutcome::accepted(
-                    j.notification.devices[0].registration_id.clone(),
+                    j.notification.devices[0].push_registration_handle.clone(),
                 )
             })
             .to_vec(),

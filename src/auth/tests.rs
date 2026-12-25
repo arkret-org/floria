@@ -59,11 +59,14 @@ fn test_service_with_principal(
     )));
     state.registrations = Arc::new(crate::registrations::test_support::directory());
     let route = crate::registrations::test_support::device("com.example.app", "accept", &device_id);
-    let registration_id = route["registration_id"].as_str().unwrap().to_owned();
+    let push_registration_handle = route["push_registration_handle"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     state.notify_nonce_store = Some(Arc::new(NonceStore::memory(Duration::from_secs(300))));
     (
         salvo::Service::new(build_router(Arc::new(state))),
-        registration_id,
+        push_registration_handle,
     )
 }
 
@@ -131,7 +134,7 @@ async fn http_message_signature_authenticates_notify_request() {
 
             "push_hint": "new_message",
             "devices": [{
-                "registration_id": registration_id
+                "push_registration_handle": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -185,7 +188,7 @@ async fn mtls_profile_authenticates_notify_request() {
 
             "push_hint": "new_message",
             "devices": [{
-                "registration_id": registration_id
+                "push_registration_handle": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -240,7 +243,7 @@ async fn mtls_profile_rejects_missing_verified_client_certificate() {
 
             "push_hint": "new_message",
             "devices": [{
-                "registration_id": registration_id
+                "push_registration_handle": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -305,7 +308,7 @@ async fn rejects_tampered_body() {
 
             "push_hint": "new_message",
             "devices": [{
-                "registration_id": registration_id
+                "push_registration_handle": registration_id
             }]
     });
     let body_bytes = serde_json::to_vec(&body).unwrap();
@@ -356,7 +359,7 @@ async fn rejects_signature_missing_required_components() {
     principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
     principal.signature_public_key_hex = Some(public_key_hex);
     let (service, _registration_id) = test_service_with_principal(principal);
-    let body = json!({"operation_id": "ak.edge.push.command.notify.v1"});
+    let body = json!({"operation": "ak.edge.push.command.notify.v1"});
     let body_bytes = serde_json::to_vec(&body).unwrap();
 
     let seed = hex::decode(seed_hex).unwrap();

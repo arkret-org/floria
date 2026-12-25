@@ -69,11 +69,11 @@ pub(super) async fn integration_describe(_depot: &mut Depot, res: &mut Response)
             "canonical_discovery": {
                 "describe": {
                     "path": "/_arkret/describe",
-                    "operation_id": arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation_id
+                    "operation": arkret_wire::DISCOVERY_BOOTSTRAP_BINDING.operation
                 },
                 "notify": {
                     "path": "/_arkret/edge/push/notify",
-                    "operation_id": ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1
+                    "operation": ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1
                 }
             }
         }),

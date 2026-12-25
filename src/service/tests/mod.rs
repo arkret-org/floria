@@ -223,7 +223,7 @@ pub(super) fn production_notify_auth_config() -> NotifyAuthConfig {
 }
 
 pub(super) fn payload(devices: Vec<Value>) -> Value {
-    // The push notify endpoint schema keeps transport fields (operation_id / origin_id /
+    // The push notify endpoint schema keeps transport fields (operation / origin_id /
     // destination_id / idempotency_key) ride HTTP headers, not the
     // body. Gateway-internal routing ids (realm_id / strand_id / ...) live
     // under notification.route_tokens.
@@ -259,8 +259,8 @@ pub(super) fn with_idempotency_key(mut request_body: Value, idempotency_key: &st
     request_body
 }
 
-pub(super) fn with_operation_id(mut request_body: Value, operation_id: &str) -> Value {
-    request_body["operation_id"] = Value::String(operation_id.to_owned());
+pub(super) fn with_operation(mut request_body: Value, operation: &str) -> Value {
+    request_body["operation"] = Value::String(operation.to_owned());
     request_body
 }
 
@@ -363,12 +363,12 @@ pub(super) async fn assert_notify_ok<T: ResponseExt + ?Sized>(
             .count(),
         rejected_devices.len()
     );
-    let unique_registration_ids = body
+    let unique_registration_handles = body
         .outcomes
         .iter()
-        .map(|outcome| outcome.registration_id.as_str())
+        .map(|outcome| outcome.push_registration_handle.as_str())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(unique_registration_ids.len(), body.outcomes.len());
+    assert_eq!(unique_registration_handles.len(), body.outcomes.len());
     let encoded = serde_json::to_string(&body).unwrap();
     for rejected in rejected_devices {
         assert!(!encoded.contains(&rejected.push_key));

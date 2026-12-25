@@ -16,10 +16,10 @@ use crate::registrations::GatewayRegistration;
 /// parameterized only by the provider-specific app id and push key.
 pub(crate) fn device(app_id: &str, push_key: &str) -> GatewayRegistration {
     serde_json::from_value(serde_json::json!({
-        "registration_id":"registration_test_00000000001",
+        "push_registration_handle":"registration_test_00000000001",
         "push_gateway":"https://push.example/", "push_key":push_key,
         "platform":null, "app_id":app_id, "visible_notification_opt_in":false,
-        "push_route_id":app_id,
+        "push_route":app_id,
         "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "salt_epoch_id":"epoch", "expires_at":null, "retained_push_targets":[]
     }))
@@ -64,7 +64,7 @@ pub(crate) fn notification(
         devices: devices
             .into_iter()
             .map(|record| arkret_push::PushDeviceRoute {
-                registration_id: record.registration_id,
+                push_registration_handle: record.push_registration_handle,
             })
             .collect(),
         counts: Some(PushCounts {

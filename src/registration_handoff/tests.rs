@@ -19,7 +19,7 @@ fn store() -> RegistrationHandoffStore {
 
 fn active_request() -> PushRegistrationHandoffRequestBody {
     serde_json::from_value(serde_json::json!({
-        "registration_id": "registration_0123456789abcdef",
+        "push_registration_handle": "registration_0123456789abcdef",
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "state": "active",
         "push_key": "provider-secret",
@@ -81,18 +81,18 @@ fn provider_route_ciphertext_is_bound_to_tenant_and_registration() {
         visible_notification_opt_in,
         expires_at,
     };
-    let registration_id = "registration_0123456789abcdef";
+    let handle = "registration_0123456789abcdef";
     let sealed = store
-        .seal_route(&source_a, registration_id, &route)
+        .seal_route(&source_a, handle, &route)
         .unwrap();
 
     let opened = store
-        .open_route(&source_a, registration_id, &sealed)
+        .open_route(&source_a, handle, &sealed)
         .unwrap();
     assert_eq!(opened.push_key.as_str(), "provider-secret");
     assert!(
         store
-            .open_route(&source_b, registration_id, &sealed)
+            .open_route(&source_b, handle, &sealed)
             .is_err()
     );
     assert!(
@@ -129,9 +129,9 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         "did:web:station-{}.example",
         uuid::Uuid::new_v4().simple()
     ));
-    let registration_id = format!("registration_{}", uuid::Uuid::new_v4().simple());
+    let handle = format!("registration_{}", uuid::Uuid::new_v4().simple());
     let request: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
-        "registration_id": registration_id,
+        "push_registration_handle": handle,
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "state": "active",
         "push_key": "provider-secret",
@@ -154,7 +154,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 request.push_target_id(),
-                request.registration_id(),
+                request.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -167,7 +167,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
 
     let conflicting: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": registration_id,
+            "push_registration_handle": handle,
             "push_target_id": request.push_target_id(),
             "state": "active",
             "push_key": "different-secret",
@@ -184,7 +184,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
     ));
 
     let revoked: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
-        "registration_id": registration_id,
+        "push_registration_handle": handle,
         "push_target_id": request.push_target_id(),
         "state": "revoked"
     }))
@@ -198,7 +198,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 revoked.push_target_id(),
-                revoked.registration_id(),
+                revoked.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -215,7 +215,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
 
     let provider_invalid_request: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
+            "push_registration_handle": format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "push_target_id": revoked.push_target_id(),
             "state": "active",
             "push_key": "provider-invalid-secret",
@@ -236,7 +236,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
         .resolve(
             &source,
             provider_invalid_request.push_target_id(),
-            provider_invalid_request.registration_id(),
+            provider_invalid_request.push_registration_handle(),
             "https://gateway.example/",
         )
         .await
@@ -251,7 +251,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .resolve(
                 &source,
                 provider_invalid_request.push_target_id(),
-                provider_invalid_request.registration_id(),
+                provider_invalid_request.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -261,7 +261,7 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
 
     let provider_invalid_revoked: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": provider_invalid_request.registration_id(),
+            "push_registration_handle": provider_invalid_request.push_registration_handle(),
             "push_target_id": provider_invalid_request.push_target_id(),
             "state": "revoked"
         }))
@@ -311,7 +311,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
     let target = "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8";
     let predecessor: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": predecessor_id,
+            "push_registration_handle": predecessor_id,
             "push_target_id": target,
             "state": "active",
             "push_key": "tenant-local-provider-secret",
@@ -334,14 +334,14 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
     assert_ne!(receipt_a.receipt, receipt_b.receipt);
 
     let successor: PushRegistrationHandoffRequestBody = serde_json::from_value(serde_json::json!({
-        "registration_id": successor_id,
+        "push_registration_handle": successor_id,
         "push_target_id": "ak:pseudonym:push:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         "state": "active",
         "push_key": "rotated-provider-secret",
         "platform": "apns",
         "app_id": "org.arkret.fixture",
         "visible_notification_opted_in": true,
-        "supersedes_registration_id": predecessor.registration_id()
+        "supersedes_push_registration_handle": predecessor.push_registration_handle()
     }))
     .unwrap();
     store
@@ -353,7 +353,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
             .resolve(
                 &source_a,
                 successor.push_target_id(),
-                successor.registration_id(),
+                successor.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -375,7 +375,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
             .resolve(
                 &source_b,
                 predecessor.push_target_id(),
-                predecessor.registration_id(),
+                predecessor.push_registration_handle(),
                 "https://gateway.example/",
             )
             .await
@@ -388,14 +388,14 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
 
     let cross_tenant_successor: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": format!("registration_{}", uuid::Uuid::new_v4().simple()),
+            "push_registration_handle": format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "push_target_id": target,
             "state": "active",
             "push_key": "cross-tenant-attempt",
             "platform": "apns",
             "app_id": "org.arkret.fixture",
             "visible_notification_opted_in": false,
-            "supersedes_registration_id": predecessor.registration_id()
+            "supersedes_push_registration_handle": predecessor.push_registration_handle()
         }))
         .unwrap();
     assert!(matches!(
@@ -407,7 +407,7 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
 
     let wrong_target_revocation: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
-            "registration_id": successor.registration_id(),
+            "push_registration_handle": successor.push_registration_handle(),
             "push_target_id": "ak:pseudonym:push:lg8aqJ2eJjms1GQpkzloxGn8F802f8RfmfmfsC85eRo",
             "state": "revoked"
         }))

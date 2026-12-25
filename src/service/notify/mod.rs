@@ -175,8 +175,8 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             return;
         }
     };
-    // `push-notifications.md` §5.1: `operation_id` is determined by the URL path
-    // (operationId `ak.edge.push.command.notify.v1`) and is no longer a body
+    // `push-notifications.md` §5.1: `operation` is determined by the URL path
+    // (operation `ak.edge.push.command.notify.v1`) and is no longer a body
     // field, so there is nothing to validate here.
     if let Err(message) = validate_push_notify_contract_shape(&request) {
         finish_error(
@@ -264,7 +264,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let installations: Vec<_> = notification
         .devices
         .iter()
-        .map(|device| device.registration_id.clone())
+        .map(|device| device.push_registration_handle.clone())
         .collect();
     let registrations = match crate::resolve_registrations(
         &state.registrations,
@@ -396,7 +396,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
                 .iter()
                 .map(|device| {
                     PushGatewaySubmissionOutcome::rejected(
-                        device.registration_id.clone(),
+                        device.push_registration_handle.clone(),
                         PushNotifyReasonCode::RateLimited,
                         Some(duration_millis(rejection.retry_after)),
                     )
@@ -421,7 +421,7 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
     let mut template = notification.clone();
     template.devices.clear();
     for (route, registration) in notification.devices.iter().zip(&registrations) {
-        let id = route.registration_id.clone();
+        let id = route.push_registration_handle.clone();
         let Some(device) = registration else {
             outcomes.push(PushGatewaySubmissionOutcome::rejected(
                 id,

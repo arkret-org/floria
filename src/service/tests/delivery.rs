@@ -153,7 +153,8 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
     let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
     let calls = pushkin.calls.clone();
     let service = test_service(vec![("com.example.app", pushkin)]);
-    let unknown = json!({"registration_id": "registration_0196419b-0000-7000-8000-ffffffffffff"});
+    let unknown =
+        json!({"push_registration_handle": "registration_0196419b-0000-7000-8000-ffffffffffff"});
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&payload(vec![unknown.clone()]))
         .send(&service)
@@ -165,8 +166,8 @@ async fn unknown_device_registration_is_rejected_without_dispatch() {
         .unwrap();
     assert_eq!(body.outcomes.len(), 1);
     assert_eq!(
-        body.outcomes[0].registration_id.as_str(),
-        unknown["registration_id"].as_str().unwrap()
+        body.outcomes[0].push_registration_handle.as_str(),
+        unknown["push_registration_handle"].as_str().unwrap()
     );
     assert_eq!(
         body.outcomes[0].gateway_status,
@@ -186,9 +187,9 @@ async fn malformed_registration_identity_is_rejected_before_registration_lookup(
     let service = test_service(vec![("com.example.app", pushkin)]);
     for device in [
         json!({}),
-        json!({"registration_id": null}),
-        json!({"registration_id": ""}),
-        json!({"registration_id": "   "}),
+        json!({"push_registration_handle": null}),
+        json!({"push_registration_handle": ""}),
+        json!({"push_registration_handle": "   "}),
     ] {
         let mut response =
             authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
@@ -209,7 +210,7 @@ async fn notify_cannot_supply_or_override_registration_routing_fields() {
     let registered = device("com.example.app", "registered-route-only");
     for base in [
         registered,
-        json!({"registration_id": "registration_0196419b-0000-7000-8000-fffffffffffe"}),
+        json!({"push_registration_handle": "registration_0196419b-0000-7000-8000-fffffffffffe"}),
     ] {
         for (field, value) in [
             ("app_id", json!("com.attacker.app")),
@@ -387,8 +388,8 @@ async fn postgres_multi_process_mixed_device_replay() {
         });
     }
     let mut body = payload(vec![
-        json!({"registration_id":format!("registration_{}", id.rsplit(':').next().unwrap())}),
-        json!({"registration_id":"registration_0196419b-0000-7000-8000-ffffffffffff"}),
+        json!({"push_registration_handle":format!("registration_{}", id.rsplit(':').next().unwrap())}),
+        json!({"push_registration_handle":"registration_0196419b-0000-7000-8000-ffffffffffff"}),
     ]);
     let endpoint = "http://127.0.0.1/_arkret/edge/push/notify";
     let mut response = authenticated_notify_request(endpoint)

@@ -58,7 +58,7 @@ fn builds_message_payload() {
         wakeup_kind: Some("message".to_owned()),
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            registration_id: device().registration_id,
+            push_registration_handle: device().push_registration_handle,
         }],
         counts: Some(PushCounts {
             badge: Some(arkret_push::PushCountIndicator::Bucket("2-5".to_owned())),
@@ -135,7 +135,7 @@ fn builds_event_id_only_payload() {
         wakeup_kind: None,
         push_hint: None,
         devices: vec![arkret_push::PushDeviceRoute {
-            registration_id: device.registration_id.clone(),
+            push_registration_handle: device.push_registration_handle.clone(),
         }],
         counts: Some(PushCounts {
             badge: None,
@@ -199,7 +199,7 @@ fn visible_call_invite_maps_to_voice_call_without_leaking_l10n_key_as_content() 
         push_hint: Some("l10n_key".to_owned()),
         push_hint_l10n_key: Some("call.ringing".to_owned()),
         devices: vec![arkret_push::PushDeviceRoute {
-            registration_id: device.registration_id,
+            push_registration_handle: device.push_registration_handle,
         }],
         counts: None,
         ..Default::default()

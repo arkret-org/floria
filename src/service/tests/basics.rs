@@ -55,13 +55,14 @@ async fn describe_endpoint_advertises_gateway_profile() {
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response.take_json::<Value>().await.unwrap();
     // FLORIA-01 — canonical ServiceDescribe shape. The push-gateway
-    // matrix (operation id, providers, plaintext class, auth modes) is
-    // folded into `limits` under `x_floria_*` extension keys.
+    // matrix (operation, providers, plaintext class, auth modes) is
+    // folded into top-level `x_floria_*` extension keys while `limits` stays closed.
     assert_eq!(body["service_kind"], json!("push_gateway"));
     assert!(body.get("privacy_derivation").is_none());
-    assert!(body["limits"].get("x_floria_privacy_derivation").is_none());
+    assert!(body.get("x_floria_privacy_derivation").is_none());
+    assert_eq!(body["limits"], json!({}));
     assert_eq!(
-        body["limits"]["x_floria_operation_id"],
+        body["x_floria_operation"],
         json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1)
     );
     // The mandatory blind-wakeup baseline is always advertised alongside
@@ -75,19 +76,19 @@ async fn describe_endpoint_advertises_gateway_profile() {
         ])
     );
     assert_eq!(
-        body["limits"]["x_floria_supported_providers"],
+        body["x_floria_supported_providers"],
         json!(["com.example.app"])
     );
     assert_eq!(
-        body["limits"]["x_floria_plaintext_visibility_class"],
+        body["x_floria_plaintext_visibility_class"],
         json!("blind-wakeup-only")
     );
     assert_eq!(
-        body["limits"]["x_floria_auth_modes"],
+        body["x_floria_auth_modes"],
         json!(["http-message-signature"])
     );
     assert_eq!(
-        body["limits"]["max_request_size_bytes"],
+        body["x_floria_max_request_size_bytes"],
         json!(MAX_REQUEST_SIZE)
     );
     assert_eq!(
@@ -280,7 +281,7 @@ async fn gateway_describe_lives_at_root_meta_position() {
     let server_body = server_response.take_json::<Value>().await.unwrap();
     assert_eq!(server_body["service_kind"], json!("push_gateway"));
     assert_eq!(
-        server_body["limits"]["x_floria_operation_id"],
+        server_body["x_floria_operation"],
         json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1)
     );
 
@@ -378,7 +379,7 @@ async fn notify_response_uses_standard_outcome_without_plaintext_tokens() {
 }
 
 #[tokio::test]
-async fn notify_response_conserves_every_requested_registration_id() {
+async fn notify_response_conserves_every_requested_push_registration_handle() {
     let service = test_service(vec![(
         "com.example.app",
         Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
@@ -387,9 +388,14 @@ async fn notify_response_conserves_every_requested_registration_id() {
         device("com.example.app", "token-a"),
         device("com.example.app", "token-b"),
     ];
-    let requested_registration_ids = devices
+    let requested_handles = devices
         .iter()
-        .map(|device| device["registration_id"].as_str().unwrap().to_owned())
+        .map(|device| {
+            device["push_registration_handle"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
         .collect::<std::collections::HashSet<_>>();
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
@@ -402,24 +408,24 @@ async fn notify_response_conserves_every_requested_registration_id() {
         .take_json::<arkret_push::PushNotifyResponseBody>()
         .await
         .unwrap();
-    let outcome_registration_ids = body
+    let outcome_handles = body
         .outcomes
         .iter()
-        .map(|outcome| outcome.registration_id.as_str().to_owned())
+        .map(|outcome| outcome.push_registration_handle.as_str().to_owned())
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(outcome_registration_ids, requested_registration_ids);
-    assert_eq!(body.outcomes.len(), requested_registration_ids.len());
+    assert_eq!(outcome_handles, requested_handles);
+    assert_eq!(body.outcomes.len(), requested_handles.len());
 }
 
 #[tokio::test]
-async fn notify_rejects_operation_id_in_body() {
-    // The push notify endpoint schema determines `operation_id` from the URL; it is no
+async fn notify_rejects_operation_in_body() {
+    // The push notify endpoint schema determines `operation` from the URL; it is no
     // longer a body field. A caller that still puts it in the body is
     // rejected as an unknown field (deny_unknown_fields), not validated.
     let service = test_service(vec![]);
 
     let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
-        .json(&with_operation_id(
+        .json(&with_operation(
             payload(vec![device("com.example.app", "one")]),
             "ak.edge.push.command.notify.v1",
         ))
@@ -612,7 +618,7 @@ async fn describe_emits_configured_trust_domain_and_rate_limit_entries() {
     let entries = body["rate_limit_policy"]["entries"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(
-        entries[0]["operation_id"],
+        entries[0]["operation"],
         json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1)
     );
     assert_eq!(entries[0]["rate_limit_scope"], json!("origin_service"));

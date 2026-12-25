@@ -82,7 +82,7 @@ async fn load(
     job: &mut RetryEnvelope,
     cipher: &RetryQueueCipher,
 ) -> Result<()> {
-    let device = &job.notification.devices[0].registration_id;
+    let device = &job.notification.devices[0].push_registration_handle;
     let mut response = PushNotifyHttpResponse::new(
         &job.request_id,
         job.notification.push_target_id.clone().unwrap(),
@@ -109,7 +109,7 @@ async fn load(
         .await?;
         tx.execute(
             "WITH added AS (
-                INSERT INTO floria_notify_jobs(gateway,request_key,registration_id,payload,reserved_bytes)
+                INSERT INTO floria_notify_jobs(gateway,request_key,push_registration_handle,payload,reserved_bytes)
                 SELECT 'probe',repeat(md5(receipt),2),$1,payload,octet_length(payload)+128
                 FROM unnest($2::text[], $3::text[]) AS u(receipt,payload)
                 RETURNING reserved_bytes
@@ -222,7 +222,8 @@ async fn exercise(
         "",
     )
     .with_attempt(0);
-    job.notification.devices[0].registration_id = request.registration_id().clone();
+    job.notification.devices[0].push_registration_handle =
+        request.push_registration_handle().clone();
     store.apply(source, gateway, request).await?;
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = Arc::new(CountingPushkin {

@@ -3,7 +3,7 @@
   "wakeup_kind": "message",
   "devices": [
     {
-      "registration_id": "registration_Y8k4DVQpRX5LyQPTWzjZ1g"
+      "push_registration_handle": "registration_Y8k4DVQpRX5LyQPTWzjZ1g"
     }
   ]
 }

@@ -602,7 +602,7 @@ mod tests {
             wakeup_kind: None,
             push_hint: None,
             devices: vec![arkret_push::PushDeviceRoute {
-                registration_id: device().registration_id,
+                push_registration_handle: device().push_registration_handle,
             }],
             counts: Some(PushCounts {
                 badge: None,

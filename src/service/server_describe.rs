@@ -5,7 +5,7 @@ use arkret_wire::{
 };
 use salvo::http::StatusCode;
 use salvo::prelude::*;
-use serde_json::{Map, json};
+use serde_json::json;
 
 use super::MAX_REQUEST_SIZE;
 use super::metrics::render_problem;
@@ -119,41 +119,9 @@ pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Res
     let auth_modes = describe_auth_modes(auth);
     let plaintext_class = describe_plaintext_visibility(auth);
 
-    // Push-gateway-private matrix folded into the canonical `limits`
-    // object as floria extension keys (`x_floria_*`). The schema permits
-    // an arbitrary `limits` object; receivers that only understand
-    // canonical fields ignore the extensions, while floria-aware clients
-    // recover the provider matrix, dedup config and rate-limit scopes.
-    let mut limits = Map::new();
-    limits.insert("max_request_size_bytes".to_owned(), json!(MAX_REQUEST_SIZE));
-    limits.insert(
-        "x_floria_operation_id".to_owned(),
-        json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1),
-    );
-    limits.insert(
-        "x_floria_supported_providers".to_owned(),
-        json!(state.registry.provider_names()),
-    );
-    limits.insert(
-        "x_floria_plaintext_visibility_class".to_owned(),
-        json!(plaintext_class),
-    );
-    limits.insert("x_floria_auth_modes".to_owned(), json!(auth_modes));
-    if let Some(backend) = dedup_backend {
-        limits.insert("x_floria_dedup_backend".to_owned(), json!(backend));
-    }
-    if dedup_backend.is_some() {
-        limits.insert("x_floria_dedup_ttl_seconds".to_owned(), json!(86400));
-    }
-    limits.insert(
-        "x_floria_rate_limit_window_seconds".to_owned(),
-        json!(rate_limit_window_seconds),
-    );
-    limits.insert(
-        "x_floria_rate_limit_scopes".to_owned(),
-        json!(rate_limit_scopes),
-    );
-    // The floria-specific mode list rides in the `x_*`-only `extra` map.
+    // Push-gateway-private matrix folded into top-level `ServiceDescribe`
+    // vendor extensions (`x_floria_*`), keeping `limits` strictly closed.
+    // The floria-specific mode list also rides in `authentication_metadata.extra`.
     let mut authentication_metadata = arkret_models_discovery::AuthenticationMetadata::minimal();
     authentication_metadata
         .extra
@@ -212,7 +180,7 @@ pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Res
     };
     let rate_limit_policy = describe_rate_limit_policy(state);
 
-    let body = arkret_models_discovery::ServiceDescribe {
+    let mut body = arkret_models_discovery::ServiceDescribe {
         service_id,
         service_resolution,
         trust_domain,
@@ -231,15 +199,7 @@ pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Res
         // this field only for a service that claims one.
         calendar_tzdb_versions: Vec::new(),
         authentication_metadata,
-        limits: arkret_models_discovery::ServerLimits {
-            blob_max_bytes: None,
-            unreferenced_blob_ttl_ms: None,
-            resumable_upload_incomplete_ttl_ms: None,
-            resumable_upload_max_bytes: None,
-            resumable_upload_min_chunk_bytes: None,
-            signal_session_max_ttl_ms: None,
-            extensions: limits.into_iter().collect(),
-        },
+        limits: arkret_models_discovery::ServerLimits::default(),
         plaintext_visibility,
         receive_policy_constraints: None,
         verified_profiles,
@@ -253,6 +213,39 @@ pub(super) async fn describe(req: &mut Request, depot: &mut Depot, res: &mut Res
         invite_addressing: None,
         extensions: Default::default(),
     };
+    for (key, value) in [
+        ("x_floria_max_request_size_bytes", json!(MAX_REQUEST_SIZE)),
+        (
+            "x_floria_operation",
+            json!(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1),
+        ),
+        (
+            "x_floria_supported_providers",
+            json!(state.registry.provider_names()),
+        ),
+        (
+            "x_floria_plaintext_visibility_class",
+            json!(plaintext_class),
+        ),
+        ("x_floria_auth_modes", json!(auth_modes)),
+        (
+            "x_floria_rate_limit_window_seconds",
+            json!(rate_limit_window_seconds),
+        ),
+        ("x_floria_rate_limit_scopes", json!(rate_limit_scopes)),
+    ] {
+        body.extensions
+            .insert(key.to_owned(), value)
+            .expect("x_floria_* is a valid extension key");
+    }
+    if let Some(backend) = dedup_backend {
+        body.extensions
+            .insert("x_floria_dedup_backend".to_owned(), json!(backend))
+            .expect("x_floria_dedup_backend is a valid extension key");
+        body.extensions
+            .insert("x_floria_dedup_ttl_seconds".to_owned(), json!(86400))
+            .expect("x_floria_dedup_ttl_seconds is a valid extension key");
+    }
 
     debug_assert!(
         body.validate().is_ok(),
@@ -350,7 +343,7 @@ fn describe_rate_limit_policy(state: &AppState) -> arkret_models_discovery::Rate
         if let Some(limit) = limit.filter(|limit| *limit > 0) {
             entries.push(arkret_models_discovery::RateLimitEntry {
                 endpoint: Some("/_arkret/edge/push/notify".to_owned()),
-                operation_id: Some(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1.to_owned()),
+                operation: Some(ServiceOperationId::EDGE_PUSH_COMMAND_NOTIFY_V1.to_owned()),
                 rate_limit_scope: arkret_models_discovery::RateLimitScope::Single(scope.to_owned()),
                 window_ms: Some(window_ms),
                 max_request_count: Some(u32::try_from(limit).unwrap_or(u32::MAX)),

@@ -189,7 +189,7 @@ impl RetryQueueConfig {
         for outcome in &mut response.body.outcomes {
             if outcome.gateway_status == PushNotifyGatewayStatus::Accepted {
                 *outcome = PushGatewaySubmissionOutcome::rejected(
-                    outcome.registration_id.clone(),
+                    outcome.push_registration_handle.clone(),
                     PushNotifyReasonCode::RateLimited,
                     Some(delay),
                 );
@@ -586,10 +586,14 @@ async fn deliver(
     ) else {
         return Ok(Action::Dead);
     };
-    let lookup = state.resolve_registration(&job.source_id, target, &requested.registration_id);
+    let lookup = state.resolve_registration(
+        &job.source_id,
+        target,
+        &requested.push_registration_handle,
+    );
     let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
         Ok(Ok(Some(d)))
-            if d.registration_id == requested.registration_id
+            if d.push_registration_handle == requested.push_registration_handle
                 && &d.push_target_id == target
                 && (!job.allow_plaintext_metadata || d.visible_notification_opt_in) =>
         {

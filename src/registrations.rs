@@ -11,7 +11,7 @@ use crate::postgres_support::PostgresPool;
 /// Minimal provider-facing route, also used for shared-deployment lookups.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct GatewayRegistration {
-    pub registration_id: PushRegistrationId,
+    pub push_registration_handle: PushRegistrationId,
     pub push_target_id: PushTargetId,
     pub push_key: arkret_push::PushKey,
     pub app_id: Option<String>,
@@ -94,13 +94,13 @@ impl RegistrationDirectory {
                 let registration: PushRegistrationRecord = serde_json::from_str(row.get::<_, &str>(0)).context("invalid durable push registration")?;
                 let column_id = row.get::<_, &str>(1);
                 registration.account_id.validate().context("invalid registration AccountId")?;
-                if registration.account_id.station_id != source || registration.registration_id.as_str() != column_id || registration.push_gateway != gateway {
+                if registration.account_id.station_id != source || registration.push_registration_handle.as_str() != column_id || registration.push_gateway != gateway {
                     bail!("registration identity columns disagree with authenticated payload");
                 }
                 if !registration.accepts_target(&target, at) { continue; }
                 let installation = PushRegistrationId::new(column_id).map_err(anyhow::Error::msg)?;
                 let route = GatewayRegistration {
-                    registration_id: installation.clone(),
+                    push_registration_handle: installation.clone(),
                     push_target_id: target.clone(),
                     push_key: registration.push_key,
                     app_id: registration.app_id,
@@ -146,11 +146,11 @@ mod tests {
         let directory = RegistrationDirectory::new(&configs).unwrap();
         let pool = PostgresPool::new(&url, "registration regression").unwrap();
         let mut record: PushRegistrationRecord = serde_json::from_value(serde_json::json!({
-            "registration_id":format!("registration_{}", uuid::Uuid::new_v4().simple()),
+            "push_registration_handle":format!("registration_{}", uuid::Uuid::new_v4().simple()),
             "account_id":{"station_id":source, "principal_id":"ak:did_core:web:alice.example"},
             "device_id":"ak:device:0196419b-0000-7000-8000-000000000001",
             "push_gateway":"https://push.example/", "push_key":"old-token", "platform":null,
-            "app_id":"app", "visible_notification_opt_in":false, "push_route_id":"app",
+            "app_id":"app", "visible_notification_opt_in":false, "push_route":"app",
             "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "salt_epoch_id":"epoch", "expires_at":null, "retained_push_targets":[]
         }))
@@ -179,7 +179,7 @@ mod tests {
                          VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) \
                          ON CONFLICT(id) DO UPDATE SET push_key=EXCLUDED.push_key,payload=EXCLUDED.payload",
                         &[
-                            &record.registration_id.as_str(),
+                            &record.push_registration_handle.as_str(),
                             &record.account_id.principal_id.as_str(),
                             &record.device_id.as_str(),
                             &record.push_gateway,
@@ -198,7 +198,7 @@ mod tests {
             .resolve(
                 &source,
                 &record.push_target_id,
-                &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                 &record.push_gateway,
             )
             .await
@@ -211,7 +211,7 @@ mod tests {
                 .resolve(
                     &other_source,
                     &record.push_target_id,
-                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                    &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -237,7 +237,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                    &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                     "https://other-gateway.example/"
                 )
                 .await
@@ -250,7 +250,7 @@ mod tests {
             pool.acquire().await.unwrap().with_client(async |client| {
                 client.execute(
                     "UPDATE public.push_devices SET payload=jsonb_set(payload,'{push_key}','\"\"'::jsonb) WHERE id=$1",
-                    &[&record.registration_id.as_str()],
+                    &[&record.push_registration_handle.as_str()],
                 ).await?;
                 Ok(())
             }).await.unwrap()
@@ -260,7 +260,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                    &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -274,7 +274,7 @@ mod tests {
             .resolve(
                 &source,
                 &record.push_target_id,
-                &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                 &record.push_gateway,
             )
             .await
@@ -290,7 +290,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                    &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -305,7 +305,7 @@ mod tests {
                     client
                         .execute(
                             "DELETE FROM public.push_devices WHERE id=$1",
-                            &[&record.registration_id.as_str()],
+                            &[&record.push_registration_handle.as_str()],
                         )
                         .await?;
                     Ok(())
@@ -318,7 +318,7 @@ mod tests {
                 .resolve(
                     &source,
                     &record.push_target_id,
-                    &PushRegistrationId::new(record.registration_id.as_str()).unwrap(),
+                    &PushRegistrationId::new(record.push_registration_handle.as_str()).unwrap(),
                     &record.push_gateway
                 )
                 .await
@@ -371,10 +371,10 @@ pub(crate) mod test_support {
         gateway: &str,
     ) -> serde_json::Value {
         let record: PushRegistrationRecord = serde_json::from_value(serde_json::json!({
-            "registration_id":format!("registration_{}", device_id.rsplit(':').next().unwrap()),
+            "push_registration_handle":format!("registration_{}", device_id.rsplit(':').next().unwrap()),
             "account_id":{"principal_id":"ak:did_core:web:fixture.example", "station_id":SOURCE},
             "device_id":device_id, "push_gateway":gateway, "push_key":push_key, "platform":null,
-            "app_id":app_id, "visible_notification_opt_in":true, "push_route_id":app_id,
+            "app_id":app_id, "visible_notification_opt_in":true, "push_route":app_id,
             "push_target_id":"ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
             "salt_epoch_id":"epoch", "expires_at":null, "retained_push_targets":[]
         }))
@@ -403,7 +403,7 @@ pub(crate) mod test_support {
                          VALUES($1,$2,$3,$4,$5,$6,$7::text::jsonb,$8::text::jsonb) \
                          ON CONFLICT(id) DO UPDATE SET actor_id=EXCLUDED.actor_id,device_id=EXCLUDED.device_id,push_gateway=EXCLUDED.push_gateway,push_key=EXCLUDED.push_key,app_id=EXCLUDED.app_id,payload=EXCLUDED.payload",
                         &[
-                            &record.registration_id.as_str(),
+                            &record.push_registration_handle.as_str(),
                             &record.account_id.principal_id.as_str(),
                             &record.device_id.as_str(),
                             &record.push_gateway,
@@ -416,6 +416,6 @@ pub(crate) mod test_support {
                     Ok(())
                 }).await.unwrap()
         });
-        serde_json::json!({"registration_id":record.registration_id})
+        serde_json::json!({"push_registration_handle":record.push_registration_handle})
     }
 }

@@ -18,7 +18,7 @@ fn handoff_test_service() -> Service {
 
 fn body() -> Value {
     json!({
-        "registration_id": "registration_0123456789abcdef",
+        "push_registration_handle": "registration_0123456789abcdef",
         "push_target_id": "ak:pseudonym:push:kosc9iQ4gVct1OB-b6X364WIFIsJFVbVzn7BMBs1sm8",
         "state": "active",
         "push_key": "provider-secret",
@@ -116,7 +116,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         .expect("FLORIA_HANDOFF_TEST_DATABASE_URL is required for this PostgreSQL test");
     let (service, store) = configured_handoff_test_service(postgres_url).await;
     let mut request_body = body();
-    request_body["registration_id"] =
+    request_body["push_registration_handle"] =
         json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
     // A new registration must not collide with a previous run's active
     // target. Replacing its installation requires an explicit predecessor.
@@ -129,7 +129,8 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
         .unwrap()
     );
     let mut changed = request_body.clone();
-    changed["registration_id"] = json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
+    changed["push_registration_handle"] =
+        json!(format!("registration_{}", uuid::Uuid::new_v4().simple()));
     let mut rejected = signed_handoff(&request_body)
         .json(&changed)
         .send(&service)
@@ -159,7 +160,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.registration_id(),
+                active.push_registration_handle(),
                 "https://push.example.com/"
             )
             .await
@@ -167,7 +168,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .is_some()
     );
     let revoked = arkret_push::PushRegistrationHandoffRequestBody::Revoked {
-        registration_id: active.registration_id().clone(),
+        push_registration_handle: active.push_registration_handle().clone(),
         push_target_id: active.push_target_id().clone(),
     };
     let revoked_json = serde_json::to_value(&revoked).unwrap();
@@ -201,7 +202,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.registration_id(),
+                active.push_registration_handle(),
                 "https://push.example.com/"
             )
             .await
@@ -228,7 +229,7 @@ async fn configured_handoff_accepts_signed_apply_and_advertises_generated_bundle
             .resolve(
                 &source,
                 active.push_target_id(),
-                active.registration_id(),
+                active.push_registration_handle(),
                 "https://push.example.com/"
             )
             .await

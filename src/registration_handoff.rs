@@ -74,7 +74,7 @@ struct ExistingRegistration {
     push_target_id: String,
     receipt_json: String,
     revocation_receipt_json: Option<String>,
-    successor_registration_id: Option<String>,
+    successor_push_registration_handle: Option<String>,
 }
 
 impl RegistrationHandoffStore {
@@ -137,17 +137,17 @@ impl RegistrationHandoffStore {
         let statement = format!(
             "CREATE TABLE IF NOT EXISTS {table} (\
                 source_station_id TEXT NOT NULL,\
-                registration_id TEXT NOT NULL,\
+                push_registration_handle TEXT NOT NULL,\
                 request_digest TEXT NOT NULL,\
                 state TEXT NOT NULL CHECK (state IN ('active', 'revoked')),\
                 push_target_id TEXT NOT NULL,\
                 route_ciphertext TEXT NULL,\
                 receipt_json TEXT NOT NULL,\
                 revocation_receipt_json TEXT NULL,\
-                successor_registration_id TEXT NULL,\
+                successor_push_registration_handle TEXT NULL,\
                 stored_at TEXT NOT NULL,\
-                PRIMARY KEY (source_station_id, registration_id)\
-            ); CREATE INDEX IF NOT EXISTS floria_active_{index} ON {table} (source_station_id,push_target_id,registration_id) WHERE state='active';",
+                PRIMARY KEY (source_station_id, push_registration_handle)\
+            ); CREATE INDEX IF NOT EXISTS floria_active_{index} ON {table} (source_station_id,push_target_id,push_registration_handle) WHERE state='active';",
             index = &index[..24],
             table = self.table.as_sql(),
         );
@@ -172,7 +172,11 @@ impl RegistrationHandoffStore {
                 let columns = transaction
                     .prepare(&format!("SELECT * FROM {} LIMIT 0", self.table.as_sql()))
                     .await?;
-                if columns.columns().iter().any(|c| c.name() == "device_id") {
+                if columns
+                    .columns()
+                    .iter()
+                    .any(|c| matches!(c.name(), "device_id" | "registration_id"))
+                {
                     bail!(
                         "legacy handoff schema: drain old routes and re-register against a fresh handoff table"
                     );
@@ -211,7 +215,7 @@ impl RegistrationHandoffStore {
     ) -> Result<()> {
         self.invalidate_route(
             source,
-            registration.registration_id.as_str(),
+            registration.push_registration_handle.as_str(),
             &registration.push_target_id,
         )
         .await
@@ -253,7 +257,7 @@ impl RegistrationHandoffStore {
                     .start().await?;
                 let rows = transaction.query(
                     &format!(
-                        "SELECT registration_id,route_ciphertext FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND registration_id=ANY($3::text[]) AND successor_registration_id IS NULL ORDER BY registration_id FOR UPDATE",
+                        "SELECT push_registration_handle,route_ciphertext FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND push_registration_handle=ANY($3::text[]) AND successor_push_registration_handle IS NULL ORDER BY push_registration_handle FOR UPDATE",
                         table = self.table.as_sql(),
                     ),
                     &[&source.as_str(), &target.as_str(), &ids],
@@ -261,26 +265,26 @@ impl RegistrationHandoffStore {
                 let at = arkret_canonical::Timestamp::now();
                 let mut selected = std::collections::BTreeMap::new();
                 for row in rows {
-                    let registration_id: String = row.get(0);
+                    let push_registration_handle: String = row.get(0);
                     let ciphertext: Option<String> = row.get(1);
                     let ciphertext = ciphertext
                         .ok_or_else(|| anyhow::anyhow!("active handoff has no provider route"))?;
-                    let route = self.open_route(source, &registration_id, &ciphertext)?;
+                    let route = self.open_route(source, &push_registration_handle, &ciphertext)?;
                     if route.expires_at.is_some_and(|expires_at| at >= expires_at) {
                         tombstone_route(
                             &mut transaction,
                             self.table.as_sql(),
                             source,
-                            &registration_id,
+                            &push_registration_handle,
                             target,
                             at,
                         ).await?;
                         continue;
                     }
-                    let installation = arkret_push::PushRegistrationId::new(registration_id)
+                    let installation = arkret_push::PushRegistrationId::new(push_registration_handle)
                         .map_err(anyhow::Error::msg)?;
                     let registration = GatewayRegistration {
-                        registration_id: installation.clone(),
+                        push_registration_handle: installation.clone(),
                         push_target_id: target.clone(),
                         push_key: route.push_key,
                         app_id: route.app_id,
@@ -299,7 +303,7 @@ impl RegistrationHandoffStore {
     async fn invalidate_route(
         &self,
         source: &DidCoreId,
-        registration_id: &str,
+        push_registration_handle: &str,
         target: &arkret_wire::PushTargetId,
     ) -> Result<()> {
         crate::postgres_support::retry_serializable(|| async {
@@ -316,7 +320,7 @@ impl RegistrationHandoffStore {
                         &mut transaction,
                         self.table.as_sql(),
                         source,
-                        registration_id,
+                        push_registration_handle,
                         target,
                         arkret_canonical::Timestamp::now(),
                     )
@@ -354,19 +358,19 @@ impl RegistrationHandoffStore {
                     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                     &[&route_lock_key],
                 ).await?;
-                let mut lock_ids = vec![request.registration_id().as_str()];
+                let mut lock_ids = vec![request.push_registration_handle().as_str()];
                 if let PushRegistrationHandoffRequestBody::Active {
-                    supersedes_registration_id: Some(predecessor_id),
+                    supersedes_push_registration_handle: Some(predecessor_id),
                     ..
                 } = request
                 {
                     lock_ids.push(predecessor_id.as_str());
                 }
                 lock_ids.sort_unstable();
-                for registration_id in lock_ids {
+                for push_registration_handle in lock_ids {
                     let lock_key = advisory_lock_key(
                         "registration",
-                        [source.as_str(), registration_id],
+                        [source.as_str(), push_registration_handle],
                     );
                     transaction.query_one(
                         "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -377,7 +381,7 @@ impl RegistrationHandoffStore {
                     &mut transaction,
                     self.table.as_sql(),
                     source,
-                    request.registration_id().as_str(),
+                    request.push_registration_handle().as_str(),
                 ).await?;
                 if let Some(existing) = existing {
                     // A replay returns the original acknowledgement. It never changes
@@ -390,7 +394,7 @@ impl RegistrationHandoffStore {
                     }
                     if !matches!(request, PushRegistrationHandoffRequestBody::Revoked { .. })
                         || existing.push_target_id != request.push_target_id().as_str()
-                        || existing.successor_registration_id.is_some()
+                        || existing.successor_push_registration_handle.is_some()
                     {
                         bail!(ConflictMarker);
                     }
@@ -409,12 +413,12 @@ impl RegistrationHandoffStore {
                     let receipt_json = serde_json::to_string(&receipt)?;
                     transaction.execute(
                         &format!(
-                            "UPDATE {table} SET state='revoked',route_ciphertext=NULL,revocation_receipt_json=$3,stored_at=$4 WHERE source_station_id=$1 AND registration_id=$2",
+                            "UPDATE {table} SET state='revoked',route_ciphertext=NULL,revocation_receipt_json=$3,stored_at=$4 WHERE source_station_id=$1 AND push_registration_handle=$2",
                             table = self.table.as_sql(),
                         ),
                         &[
                             &source.as_str(),
-                            &request.registration_id().as_str(),
+                            &request.push_registration_handle().as_str(),
                             &receipt_json,
                             &arkret_canonical::format_timestamp_canonical(receipt.stored_at),
                         ],
@@ -430,13 +434,13 @@ impl RegistrationHandoffStore {
                         app_id,
                         visible_notification_opt_in,
                         expires_at,
-                        supersedes_registration_id,
+                        supersedes_push_registration_handle,
                         ..
                     } => {
-                        let active_registration_ids = transaction
+                        let active_registration_handles = transaction
                             .query(
                                 &format!(
-                                    "SELECT registration_id FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 FOR UPDATE",
+                                    "SELECT push_registration_handle FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 FOR UPDATE",
                                     table = self.table.as_sql(),
                                 ),
                                 &[
@@ -447,8 +451,8 @@ impl RegistrationHandoffStore {
                             .into_iter()
                             .map(|row| row.get::<_, String>(0))
                             .collect::<Vec<_>>();
-                        if let Some(predecessor_id) = supersedes_registration_id {
-                            if active_registration_ids.iter().any(|id| id != predecessor_id.as_str())
+                        if let Some(predecessor_id) = supersedes_push_registration_handle {
+                            if active_registration_handles.iter().any(|id| id != predecessor_id.as_str())
                             {
                                 bail!(ConflictMarker);
                             }
@@ -460,22 +464,22 @@ impl RegistrationHandoffStore {
                             ).await?
                             .ok_or(ConflictMarker)?;
                             if predecessor.state != PushRegistrationHandoffState::Active.as_str()
-                                || predecessor.successor_registration_id.is_some()
+                                || predecessor.successor_push_registration_handle.is_some()
                             {
                                 bail!(ConflictMarker);
                             }
                             transaction.execute(
                                 &format!(
-                                    "UPDATE {table} SET state='revoked',route_ciphertext=NULL,successor_registration_id=$3 WHERE source_station_id=$1 AND registration_id=$2",
+                                    "UPDATE {table} SET state='revoked',route_ciphertext=NULL,successor_push_registration_handle=$3 WHERE source_station_id=$1 AND push_registration_handle=$2",
                                     table = self.table.as_sql(),
                                 ),
                                 &[
                                     &source.as_str(),
                                     &predecessor_id.as_str(),
-                                    &request.registration_id().as_str(),
+                                    &request.push_registration_handle().as_str(),
                                 ],
                             ).await?;
-                        } else if !active_registration_ids.is_empty() {
+                        } else if !active_registration_handles.is_empty() {
                             bail!(ConflictMarker);
                         }
                         let route = EncryptedProviderRoute {
@@ -485,7 +489,7 @@ impl RegistrationHandoffStore {
                             visible_notification_opt_in: *visible_notification_opt_in,
                             expires_at: *expires_at,
                         };
-                        Some(self.seal_route(source, request.registration_id().as_str(), &route)?)
+                        Some(self.seal_route(source, request.push_registration_handle().as_str(), &route)?)
                     }
                     PushRegistrationHandoffRequestBody::Revoked { .. } => bail!(ConflictMarker),
                 };
@@ -493,12 +497,12 @@ impl RegistrationHandoffStore {
                 let receipt_json = serde_json::to_string(&receipt)?;
                 transaction.execute(
                     &format!(
-                        "INSERT INTO {table} (source_station_id,registration_id,request_digest,state,push_target_id,route_ciphertext,receipt_json,stored_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+                        "INSERT INTO {table} (source_station_id,push_registration_handle,request_digest,state,push_target_id,route_ciphertext,receipt_json,stored_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
                         table = self.table.as_sql(),
                     ),
                     &[
                         &source.as_str(),
-                        &request.registration_id().as_str(),
+                        &request.push_registration_handle().as_str(),
                         &request_digest.as_str(),
                         &request.state().as_str(),
                         &request.push_target_id().as_str(),
@@ -529,7 +533,7 @@ impl RegistrationHandoffStore {
         let stored_at =
             arkret_canonical::normalize_timestamp_canonical(arkret_canonical::Timestamp::now());
         let mut receipt = PushRegistrationInstallationReceipt {
-            registration_id: request.registration_id().clone(),
+            push_registration_handle: request.push_registration_handle().clone(),
             push_target_id: request.push_target_id().clone(),
             state: request.state(),
             request_digest: request_digest.clone(),
@@ -558,11 +562,11 @@ impl RegistrationHandoffStore {
     fn seal_route(
         &self,
         source: &DidCoreId,
-        registration_id: &str,
+        push_registration_handle: &str,
         route: &EncryptedProviderRoute,
     ) -> Result<String> {
         let cipher = self.tenant_cipher(source)?;
-        let aad = route_aad(source, registration_id);
+        let aad = route_aad(source, push_registration_handle);
         let plaintext = arkret_canonical::canonical::canonical_json_bytes(route)?;
         let mut nonce_bytes = [0_u8; NONCE_LEN];
         rand::rng().fill(&mut nonce_bytes);
@@ -586,7 +590,7 @@ impl RegistrationHandoffStore {
     fn open_route(
         &self,
         source: &DidCoreId,
-        registration_id: &str,
+        push_registration_handle: &str,
         envelope: &str,
     ) -> Result<EncryptedProviderRoute> {
         let bytes = base64::engine::general_purpose::STANDARD
@@ -604,7 +608,7 @@ impl RegistrationHandoffStore {
                 nonce,
                 Payload {
                     msg: ciphertext,
-                    aad: &route_aad(source, registration_id),
+                    aad: &route_aad(source, push_registration_handle),
                 },
             )
             .map_err(|_| anyhow::anyhow!("provider route decryption failed"))?;
@@ -624,14 +628,14 @@ impl RegistrationHandoffStore {
     }
 }
 
-fn route_aad(source: &DidCoreId, registration_id: &str) -> Vec<u8> {
+fn route_aad(source: &DidCoreId, push_registration_handle: &str) -> Vec<u8> {
     let mut aad = Vec::with_capacity(
-        ROUTE_AAD_PREFIX.len() + source.as_str().len() + registration_id.len() + 1,
+        ROUTE_AAD_PREFIX.len() + source.as_str().len() + push_registration_handle.len() + 1,
     );
     aad.extend_from_slice(ROUTE_AAD_PREFIX);
     aad.extend_from_slice(source.as_str().as_bytes());
     aad.push(0);
-    aad.extend_from_slice(registration_id.as_bytes());
+    aad.extend_from_slice(push_registration_handle.as_bytes());
     aad
 }
 
@@ -647,14 +651,14 @@ async fn load_existing(
     transaction: &mut tokio_postgres::Transaction<'_>,
     table: &str,
     source: &DidCoreId,
-    registration_id: &str,
+    push_registration_handle: &str,
 ) -> Result<Option<ExistingRegistration>> {
     transaction
         .query_opt(
             &format!(
-                "SELECT request_digest,state,push_target_id,receipt_json,successor_registration_id,revocation_receipt_json FROM {table} WHERE source_station_id=$1 AND registration_id=$2 FOR UPDATE"
+                "SELECT request_digest,state,push_target_id,receipt_json,successor_push_registration_handle,revocation_receipt_json FROM {table} WHERE source_station_id=$1 AND push_registration_handle=$2 FOR UPDATE"
             ),
-            &[&source.as_str(), &registration_id],
+            &[&source.as_str(), &push_registration_handle],
         ).await?
         .map(|row| {
             Ok(ExistingRegistration {
@@ -662,7 +666,7 @@ async fn load_existing(
                 state: row.get(1),
                 push_target_id: row.get(2),
                 receipt_json: row.get(3),
-                successor_registration_id: row.get(4),
+                successor_push_registration_handle: row.get(4),
                 revocation_receipt_json: row.get(5),
             })
         })
@@ -673,17 +677,17 @@ async fn tombstone_route(
     transaction: &mut tokio_postgres::Transaction<'_>,
     table: &str,
     source: &DidCoreId,
-    registration_id: &str,
+    push_registration_handle: &str,
     target: &arkret_wire::PushTargetId,
     at: arkret_canonical::Timestamp,
 ) -> Result<()> {
     transaction.execute(
         &format!(
-            "UPDATE {table} SET state='revoked',route_ciphertext=NULL,stored_at=$4 WHERE source_station_id=$1 AND registration_id=$2 AND state='active' AND push_target_id=$3 AND successor_registration_id IS NULL AND route_ciphertext IS NOT NULL"
+            "UPDATE {table} SET state='revoked',route_ciphertext=NULL,stored_at=$4 WHERE source_station_id=$1 AND push_registration_handle=$2 AND state='active' AND push_target_id=$3 AND successor_push_registration_handle IS NULL AND route_ciphertext IS NOT NULL"
         ),
         &[
             &source.as_str(),
-            &registration_id,
+            &push_registration_handle,
             &target.as_str(),
             &arkret_canonical::format_timestamp_canonical(at),
         ],
