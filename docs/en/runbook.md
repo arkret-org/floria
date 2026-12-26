@@ -13,13 +13,13 @@ available for deployments that require APNS certificate authentication.
 
 ### Pre-rotation checklist
 
-1. Verify alert `floria_client_cert_expiry{pushkin="apns"}` — confirm the
+1. Check certificate expiry in the deployment certificate monitor. Confirm the
    current cert is still inside its validity window. Rotation MUST land
    before expiry; rotation under expiry leaves a delivery gap.
 2. Confirm a non-production stage exists for this APNS topic. Cert
    rotations have non-trivial blast radius — never rotate the production
    cert as your first move.
-3. Capture the current `floria_apns_status_codes{}` baseline. Post-rotation
+3. Capture APNs HTTP status counts from provider logs. Post-rotation
    you'll compare against this.
 
 ### Rotation steps
@@ -30,8 +30,8 @@ available for deployments that require APNS certificate authentication.
    yet. Old cert remains in `cert_file`; new cert lands under a staging
    path.
 3. Roll one canary instance with the new cert. Observe
-   `floria_apns_status_codes` for 5 minutes; 403s here mean the new cert
-   isn't accepted (wrong topic, wrong environment, wrong team).
+   APNs status counts for 5 minutes. Investigate any increase in 403s
+   before proceeding. Check the topic, environment and team.
 4. If canary is clean, roll the rest of the fleet.
 5. Old cert remains valid in the Apple console until the next ceremony;
    leave it provisioned for at least 24h to allow rollback.
@@ -57,7 +57,10 @@ APNS but has a few sharp edges.
 1. Confirm the service account has `firebaseMessaging.messages.send` in
    IAM and **only** that. Rotation is a good moment to audit privilege
    creep.
-2. Capture the current `floria_fcm_dispatch_total{outcome="ok" | "retryable" | "rejected"}` baseline.
+2. Check `/metrics` for the configured FCM pushkin name. Record a five-minute
+   baseline for delivery outcomes. Substitute that name for `my-fcm` in
+   `sum by (outcome) (increase(floria_notify_delivery_outcome_by_provider_total{pushkin="my-fcm"}[5m]))`.
+   Use provider logs to confirm the cause of any rejections.
 3. Verify no client-side `Unregistered` token spike is in flight; rotating
    during a spike makes the post-rotation signal hard to read.
 
@@ -72,9 +75,9 @@ APNS but has a few sharp edges.
    OAuth access-token cache is invalidated on config reload (or restart);
    confirm via logs that the next `getAccessToken` call uses the new
    credentials.
-4. Roll the deployment. Observe `floria_fcm_dispatch_total` for 5 minutes;
-   compare to baseline. Watch specifically for an `outcome="rejected"`
-   spike — usually a sign that the new key lacks the right IAM role.
+4. Roll the deployment. Repeat the same query after five minutes. If
+   rejections rise, check the provider response and IAM settings before
+   retiring the old key.
 5. After 24h, delete the old key from the Google Cloud console.
 
 ### Rollback
@@ -85,65 +88,13 @@ If the new key produces a rejected-outcome spike:
 2. The old key remains valid until explicitly deleted, so rollback is
    reversible inside the same console session.
 
-## Blind-wakeup vs visible notification profile selection
+## Dispatch telemetry and visible metadata
 
-floria can issue two profiles of notifications to a device:
-
-- **Blind wakeup** — silent / data-only notification; the device wakes
-  the app, the app pulls the actual payload from the protocol layer
-  (coland / inkson), no user-visible notification is rendered by the OS.
-- **Visible notification** — OS-rendered banner / sound / badge; the
-  payload itself carries the displayable content.
-
-Profile selection is **per-delivery**, driven by the realm's policy and
-the destination device's capabilities. The decision tree:
-
-```text
-                   notification arrives at floria
-                              │
-                              ▼
-            ┌─────────────────────────────────────┐
-            │ Realm has ak.profile.delivery.visible_required.v1? │
-            └─────────────────────────────────────┘
-                       │             │
-                       │ Yes         │ No
-                       ▼             ▼
-                  visible       ┌────────────────────────────┐
-                                │ Destination device         │
-                                │ profile includes           │
-                                │ ak.profile.delivery.blind_wakeup.v1? │
-                                └────────────────────────────┘
-                                          │           │
-                                          │ Yes       │ No
-                                          ▼           ▼
-                              ┌──────────────────┐  visible
-                              │ Payload size     │
-                              │ <= blind_wakeup_max_bytes (default 1024)? │
-                              └──────────────────┘
-                                  │           │
-                                  │ Yes       │ No
-                                  ▼           ▼
-                               blind       visible
-```
-
-Rules:
-
-1. **Visible-required overrides everything.** If the realm has declared
-   `ak.profile.delivery.visible_required.v1`, all notifications are
-   visible regardless of device capability. This is the regulated /
-   high-assurance posture.
-2. **Blind wakeup needs both ends.** Both the realm AND the device must
-   carry the blind-wakeup profile. A realm-only declaration produces a
-   visible notification.
-3. **Payload-size gate.** Blind wakeup payloads MUST fit within
-   `blind_wakeup_max_bytes` (default 1024). Larger payloads fall back to
-   visible. The gate is in place because the OS will silently drop
-   oversized silent pushes on iOS, producing invisible delivery loss.
-4. **Battery-saver fallback.** iOS / Android in low-power states throttle
-   silent pushes harder than visible. If a device has reported
-   `low_power_mode = true` in its last presence beacon, the gateway
-   forces visible. Metric:
-   `floria_delivery_profile_total{profile="visible", reason="low_power_fallback"}`.
+Read the series exposed by `/metrics` for the configured pushkin.
+The gateway does not export a visible-versus-silent breakdown, a payload
+overrun counter or a low-power fallback reason. Check the selected
+provider's payload and device behavior in staging before drawing conclusions
+about visibility.
 
 Privacy boundary: visible notifications are provider- and OS-visible by
 design. Only callers with `allow_plaintext_metadata=true` and a reviewed
@@ -151,19 +102,14 @@ eligible `service_kind` may supply displayable title/body metadata. Any
 change to `is_plaintext_eligible_service_kind` or any newly accepted
 visible plaintext field needs a fresh privacy review before rollout.
 
-Operational signals:
-
-- `floria_delivery_profile_total{profile, reason}` — counter of every
-  notification by chosen profile and the deciding reason.
-- `floria_blind_wakeup_payload_overrun_total` — counter of dispatches
-  that fell back to visible because of the payload-size gate. A spike
-  usually means a client is packing too much into the wakeup envelope;
-  file a bug against the client.
-- `floria_visible_delivery_latency_seconds{provider}` — latency of
-  visible deliveries by provider. Compare against
-  `floria_blind_wakeup_dispatch_seconds{provider}` for the same provider;
-  if visible >> blind, your provider is throttling silent pushes harder
-  than you assumed.
+- `floria_pushkin_dispatch_seconds` measures dispatch time by `pushkin` and
+  `outcome`. The histogram records attempts, including retries. It cannot
+  measure time to display on the device.
+- `floria_notify_retry_replayed_total` counts queue worker outcomes by
+  `pushkin` and `outcome`. Repeated attempts for a single notification
+  can contribute more than once. Keep this separate from delivery rates.
+- Certificate expiry and provider HTTP status alerts require external
+  instrumentation. Check local recording rules before relying on an alias.
 
 ## Media token issuer role in v1 (proxy posture)
 

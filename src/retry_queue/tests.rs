@@ -722,6 +722,10 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         }
         other => panic!("{other:?}"),
     }
+    let mut retry = response.clone();
+    retry.request_id = "retry".to_owned();
+    let replay = b.decide(&s, Some((retry, vec![]))).await.unwrap();
+    assert!(matches!(replay, Decision::Replay(r) if r == response));
     let conflict = Submission {
         fingerprint: "another".into(),
         ..s.clone()

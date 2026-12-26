@@ -23,12 +23,7 @@ pub(super) async fn health(depot: &mut Depot, res: &mut Response) {
     })));
 }
 
-/// Derive the hardening snapshot from `AppState`. floria itself does
-/// not own a global "development_mode" toggle the way coland / starid
-/// do — the closest signal is the per-`NotifyAuthConfig`
-/// `production_mode` flag, which forbids dev conveniences (anonymous
-/// bypass, bearer fallback). We surface that as the
-/// `admin_auth_mode` enum.
+/// Report the effective admin authentication mode from the notify configuration.
 fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     let auth = &state.notify_auth;
     let production_mode = auth.production_mode;

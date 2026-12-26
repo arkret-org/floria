@@ -28,12 +28,6 @@ impl PushNotifyHttpResponse {
         }
     }
 
-    pub fn with_request_id(&self, request_id: impl Into<String>) -> Self {
-        let mut cloned = self.clone();
-        cloned.request_id = request_id.into();
-        cloned
-    }
-
     pub fn accepted(&self) -> usize {
         self.body
             .outcomes
