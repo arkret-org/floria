@@ -332,5 +332,6 @@ async fn handoff_route_is_gated_when_unadvertised_and_rejects_unsigned_when_enab
         problem["type"],
         "https://arkret.org/problems/unauthenticated"
     );
-    assert!(problem.get("reason_code").is_none());
+    assert_eq!(problem["reason_code"], "http_signature_required");
+    assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
 }

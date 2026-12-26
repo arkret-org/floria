@@ -47,21 +47,12 @@ async fn notify_rejects_query_string_auth_material() {
         notify_auth_config(),
     );
 
-    let mut response =
-        TestClient::post("http://127.0.0.1/_arkret/edge/push/notify?access_token=secret-token")
-            .add_header(
-                SOURCE_SERVICE_ID_HEADER,
-                "ak:did_core:web:sync.example.com",
-                true,
-            )
-            .add_header(
-                DESTINATION_SERVICE_ID_HEADER,
-                "ak:did_core:web:push.example.com",
-                true,
-            )
-            .json(&payload(vec![device("com.example.app", "accept")]))
-            .send(&service)
-            .await;
+    let mut response = authenticated_notify_request(
+        "http://127.0.0.1/_arkret/edge/push/notify?access_token=secret-token",
+    )
+    .json(&payload(vec![device("com.example.app", "accept")]))
+    .send(&service)
+    .await;
 
     assert_eq!(response.status_code.unwrap(), StatusCode::BAD_REQUEST);
     let body = assert_notify_error(&mut response, "schema_violation", true).await;
@@ -81,19 +72,13 @@ async fn notify_rejects_non_allowlisted_origin_id() {
         notify_auth_config(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .json(&payload(vec![device("com.example.app", "accept")]))
         .add_header(
             SOURCE_SERVICE_ID_HEADER,
             "ak:did_core:web:rogue.example.com",
             true,
         )
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
-        .json(&payload(vec![device("com.example.app", "accept")]))
         .send(&service)
         .await;
 
@@ -115,15 +100,9 @@ async fn notify_rejects_did_in_source_service_id_header() {
         notify_auth_config(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header(SOURCE_SERVICE_ID_HEADER, "did:web:sync.example.com", true)
-        .add_header(
-            DESTINATION_SERVICE_ID_HEADER,
-            "ak:did_core:web:push.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
         .json(&payload(vec![device("com.example.app", "accept")]))
+        .add_header(SOURCE_SERVICE_ID_HEADER, "did:web:sync.example.com", true)
         .send(&service)
         .await;
 
@@ -145,19 +124,13 @@ async fn notify_rejects_did_in_destination_service_id_header() {
         notify_auth_config(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .json(&payload(vec![device("com.example.app", "accept")]))
         .add_header(
             DESTINATION_SERVICE_ID_HEADER,
             "did:web:push.example.com",
             true,
         )
-        .json(&payload(vec![device("com.example.app", "accept")]))
         .send(&service)
         .await;
 
@@ -220,12 +193,14 @@ async fn anonymous_notify_cannot_reach_registration_or_metadata_policy() {
         })]))
         .send(&service)
         .await;
-    assert_eq!(response.status_code.unwrap(), StatusCode::UNAUTHORIZED);
-    let body = assert_notify_error(&mut response, "unauthenticated", true).await;
-    assert_eq!(
-        body["error"]["message"],
-        json!("a configured source service principal is required")
-    );
+    let problem = assert_problem_reason(
+        &mut response,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "http_signature_required",
+    )
+    .await;
+    assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
@@ -334,19 +309,13 @@ async fn notify_rejects_mismatched_destination_id() {
         notify_auth_config(),
     );
 
-    let mut response = TestClient::post("http://127.0.0.1/_arkret/edge/push/notify")
-        .add_header("Idempotency-Key", "fixture", true)
-        .add_header(
-            SOURCE_SERVICE_ID_HEADER,
-            "ak:did_core:web:sync.example.com",
-            true,
-        )
+    let mut response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .json(&payload(vec![device("com.example.app", "accept")]))
         .add_header(
             DESTINATION_SERVICE_ID_HEADER,
             "ak:did_core:web:other-gateway.example.com",
             true,
         )
-        .json(&payload(vec![device("com.example.app", "accept")]))
         .send(&service)
         .await;
 
@@ -376,12 +345,14 @@ async fn production_mode_rejects_anonymous_requests() {
         .send(&service)
         .await;
 
-    assert_eq!(response.status_code.unwrap(), StatusCode::UNAUTHORIZED);
-    let body = assert_notify_error(&mut response, "unauthenticated", true).await;
-    assert_eq!(
-        body["error"]["message"],
-        json!("a configured source service principal is required")
-    );
+    let problem = assert_problem_reason(
+        &mut response,
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "http_signature_required",
+    )
+    .await;
+    assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
 }
 
 #[tokio::test]
@@ -432,4 +403,107 @@ async fn principal_plaintext_policy_requires_eligible_service_kind() {
         msg.starts_with("plaintext_in_blind_profile"),
         "expected plaintext_in_blind_profile reason code, got: {msg}"
     );
+}
+
+async fn assert_bare_unauthenticated(mut response: Response) {
+    assert_eq!(response.status_code, Some(StatusCode::UNAUTHORIZED));
+    let problem = response.take_json::<Value>().await.unwrap();
+    assert_eq!(problem["status"], 401);
+    assert_eq!(
+        problem["type"],
+        "https://arkret.org/problems/unauthenticated"
+    );
+    assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
+    assert!(!problem.as_object().unwrap().contains_key("reason_code"));
+}
+
+#[tokio::test]
+async fn notify_rejects_mixed_and_retired_selectors_before_claiming_a_signed_nonce() {
+    let pushkin = Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept));
+    let calls = pushkin.calls.clone();
+    let service = test_service_with_auth(vec![("com.example.app", pushkin)], notify_auth_config());
+    let target = "http://127.0.0.1/_arkret/edge/push/notify";
+    let body =
+        arkret_canonical::canonical_json_string(&payload(vec![authenticated_gateway_device(
+            "com.example.app",
+            "accept",
+        )]))
+        .unwrap();
+    let signed = authenticated_notify_request(target)
+        .text(body.clone())
+        .build();
+    for header in [
+        "authorization",
+        "dpop",
+        "arkret-managed-device",
+        "arkret-realm-actor-control",
+        "x-arkret-unknown",
+    ] {
+        let mut mixed = TestClient::post(target).text(body.clone()).build();
+        *mixed.headers_mut() = signed.headers().clone();
+        mixed
+            .headers_mut()
+            .insert(header, salvo::http::HeaderValue::from_static("unsupported"));
+        assert_bare_unauthenticated(service.handle(mixed).await).await;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // The same signed bytes and nonce must still be usable without the extra selector.
+    let response = service.handle(signed).await;
+    assert_eq!(response.status_code, Some(StatusCode::OK));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn selector_runs_after_size_limit_and_before_signature_or_json_decoding() {
+    let service = test_service(vec![]);
+    let target = "http://127.0.0.1/_arkret/edge/push/notify";
+    let response = TestClient::post(target)
+        .add_header("arkret-realm-actor-control", "retired", true)
+        .text("x".repeat(MAX_REQUEST_SIZE + 1))
+        .send(&service)
+        .await;
+    assert_eq!(response.status_code, Some(StatusCode::PAYLOAD_TOO_LARGE));
+    for present in ["signature", "signature-input"] {
+        let mut response = TestClient::post(target)
+            .add_header(SOURCE_SERVICE_ID_HEADER, "not-a-service", true)
+            .add_header(present, "malformed", true)
+            .text("{".to_owned())
+            .send(&service)
+            .await;
+        let problem = assert_problem_reason(
+            &mut response,
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "http_signature_required",
+        )
+        .await;
+        assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
+        let orphan = TestClient::post(target)
+            .add_header(present, "malformed", true)
+            .text("{".to_owned())
+            .send(&service)
+            .await;
+        assert_bare_unauthenticated(orphan).await;
+    }
+}
+
+#[tokio::test]
+async fn public_describe_does_not_ignore_unsupported_credentials() {
+    let service = describe_test_service(vec![]);
+    let target = "http://127.0.0.1/_arkret/describe";
+    for header in [
+        "authorization",
+        "source-service-id",
+        "arkret-realm-actor-control",
+    ] {
+        let response = TestClient::get(target)
+            .add_header(header, "unsupported", true)
+            .send(&service)
+            .await;
+        assert_bare_unauthenticated(response).await;
+    }
+    let response = TestClient::get(format!("{target}?presign=test"))
+        .send(&service)
+        .await;
+    assert_bare_unauthenticated(response).await;
 }

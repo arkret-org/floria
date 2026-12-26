@@ -155,24 +155,80 @@ async fn operation_binding_middleware(
         && let Ok(state) = depot.get_typed::<Arc<AppState>>()
         && let Some(operation) =
             arkret_wire::ServiceOperationId::from_http_request(req.method().as_str(), path)
-        && !server_describe::supports_http_operation(state.as_ref(), operation)
     {
-        metrics::render_problem(
-            res,
-            StatusCode::NOT_FOUND,
-            arkret_wire::Problem::from_code(
-                arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
-                format!(
-                    "operation `{}` is not enabled on this service",
-                    operation.as_str()
-                ),
-            )
-            .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
-        );
-        ctrl.skip_rest();
-        return;
+        if !server_describe::supports_http_operation(state.as_ref(), operation) {
+            metrics::render_problem(
+                res,
+                StatusCode::NOT_FOUND,
+                arkret_wire::Problem::from_code(
+                    arkret_wire::ReasonCode::UNRECOGNIZED_ENDPOINT,
+                    format!(
+                        "operation `{}` is not enabled on this service",
+                        operation.as_str()
+                    ),
+                )
+                .with_instance(arkret_wire::new_prefixed_uuid7("ak:request:")),
+            );
+            ctrl.skip_rest();
+            return;
+        }
+        let started = Instant::now();
+        if let Err((status, code, detail)) = check_http_selector(req, operation).await {
+            metrics::finish_error(res, status, code, detail, None, None, started);
+            ctrl.skip_rest();
+            return;
+        }
     }
     ctrl.call_next(req, depot, res).await;
+}
+
+async fn check_http_selector(
+    req: &mut Request,
+    operation: arkret_wire::ServiceOperationId,
+) -> Result<(), (StatusCode, &'static str, &'static str)> {
+    use arkret_server::http_selector::{self, SelectorError};
+    use arkret_wire::{ErrorCode, ReasonCode};
+    use salvo::http::ParseError;
+
+    // Salvo caches the bounded raw body for the handler's signature check.
+    // Do not parse it or claim a nonce before selecting the registered subject.
+    req.payload_with_max_size(MAX_REQUEST_SIZE)
+        .await
+        .map_err(|error| match error {
+            ParseError::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::PAYLOAD_TOO_LARGE,
+                "request body exceeds 512 KiB",
+            ),
+            _ => (
+                StatusCode::BAD_REQUEST,
+                ErrorCode::SCHEMA_VIOLATION,
+                "failed to read request body",
+            ),
+        })?;
+    http_selector::check(
+        operation,
+        req.headers().keys().map(|name| name.as_str()),
+        req.queries().iter_all().any(|(name, _)| name == "presign"),
+        false,
+    )
+    .map_err(|reason| match reason {
+        SelectorError::Unauthenticated => (
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::UNAUTHENTICATED,
+            "invalid HTTP subject selector",
+        ),
+        SelectorError::SignatureRequired => (
+            StatusCode::UNAUTHORIZED,
+            ReasonCode::HTTP_SIGNATURE_REQUIRED,
+            "HTTP signature required",
+        ),
+        SelectorError::PresignWithAuthorization => (
+            StatusCode::BAD_REQUEST,
+            ReasonCode::PARAM_INVALID,
+            "presign conflicts with Authorization",
+        ),
+    })
 }
 
 #[cfg(test)]
