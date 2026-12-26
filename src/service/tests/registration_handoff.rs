@@ -335,3 +335,38 @@ async fn handoff_route_is_gated_when_unadvertised_and_rejects_unsigned_when_enab
     assert_eq!(problem["reason_code"], "http_signature_required");
     assert_eq!(problem["recovery_class"], "reauthenticate_or_recover");
 }
+
+#[tokio::test]
+async fn signed_revoke_reports_retryable_storage_outage_without_a_receipt() {
+    let resolution = test_gateway_service_resolution();
+    let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::new())));
+    state.notify_auth = notify_auth_config();
+    state.public_base_url = resolution.projection().unwrap().base_url;
+    state.notify_nonce_store = Some(Arc::new(crate::nonce_store::NonceStore::memory(
+        Duration::from_secs(300),
+    )));
+    // The lazy pool targets an unavailable database on loopback.
+    state.registration_handoff = Some(Arc::new(RegistrationHandoffStore::lazy_for_test(
+        resolution.service_id.clone(),
+    )));
+    state.gateway_service_resolution = Some(Arc::new(resolution));
+    let service = Service::new(build_router(Arc::new(state)));
+    let active: arkret_push::PushRegistrationHandoffRequestBody =
+        serde_json::from_value(body()).unwrap();
+    let revoke = arkret_push::PushRegistrationHandoffRequestBody::Revoked {
+        push_registration_handle: active.push_registration_handle().clone(),
+        push_target_id: active.push_target_id().clone(),
+    };
+    let mut response = signed_handoff(&serde_json::to_value(revoke).unwrap())
+        .send(&service)
+        .await;
+    let problem = assert_problem_reason(
+        &mut response,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "service_unavailable",
+    )
+    .await;
+    assert_eq!(problem["recovery_class"], "retry_exact_backoff");
+    assert!(problem.get("receipt").is_none());
+}
