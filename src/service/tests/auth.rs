@@ -448,9 +448,21 @@ async fn notify_rejects_mixed_and_retired_selectors_before_claiming_a_signed_non
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     // The same signed bytes and nonce must still be usable without the extra selector.
-    let response = service.handle(signed).await;
+    let mut replay = TestClient::post(target).text(body).build();
+    *replay.headers_mut() = signed.headers().clone();
+    let mut response = service.handle(signed).await;
     assert_eq!(response.status_code, Some(StatusCode::OK));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_notify_ok(&mut response, vec![]).await;
+    // Admission queues the job. The provider never runs in the HTTP handler.
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let mut duplicate = service.handle(replay).await;
+    assert_problem_reason(
+        &mut duplicate,
+        StatusCode::UNAUTHORIZED,
+        "signature_invalid",
+        "http_signature_invalid",
+    )
+    .await;
 }
 
 #[tokio::test]
