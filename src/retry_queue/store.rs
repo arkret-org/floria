@@ -19,6 +19,7 @@ pub(super) struct Store {
     pool: PostgresPool,
     gateway: String,
     cipher: RetryQueueCipher,
+    pub(super) registrations: RegistrationSlots,
 }
 
 impl Store {
@@ -49,6 +50,7 @@ impl Store {
             pool,
             gateway,
             cipher,
+            registrations: RegistrationSlots::default(),
         })
     }
 

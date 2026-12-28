@@ -856,3 +856,37 @@ fn next_retry_at_caps_at_max_backoff() {
         "backoff {backoff:?} outside expected jitter window"
     );
 }
+
+#[tokio::test]
+async fn registration_slots_isolate_bursts_and_release_idle_keys() {
+    let slots = RegistrationSlots::default();
+    let source = arkret_wire::DidCoreId::new("ak:did_core:web:probe.example").unwrap();
+    let key = (
+        source,
+        test_notification().devices[0]
+            .push_registration_handle
+            .clone(),
+    );
+    let first = slots.for_key(key.clone()).try_acquire_owned().unwrap();
+    let second = slots.for_key(key.clone()).try_acquire_owned().unwrap();
+    assert!(slots.for_key(key.clone()).try_acquire_owned().is_err());
+
+    let other = (
+        arkret_wire::DidCoreId::new("ak:did_core:web:other.example").unwrap(),
+        key.1.clone(),
+    );
+    let independent = slots.for_key(other.clone()).try_acquire_owned().unwrap();
+    let waiting = slots.for_key(key.clone()).acquire_owned();
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("third claim admitted before release"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(first);
+    let third = waiting.await.unwrap();
+    assert!(slots.for_key(key).try_acquire_owned().is_err());
+    drop((third, second, independent));
+    let _active = slots.for_key(other);
+    assert_eq!(slots.0.lock().unwrap().len(), 1);
+}

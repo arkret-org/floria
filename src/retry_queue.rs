@@ -529,6 +529,8 @@ async fn process_jobs(
                     }
                 }
             }
+            // Keep the slot until the durable provider permit is released.
+            drop(observation);
             // A registration outage affects the whole worker, not one device.
             if let Some(delay) = registration.pause.take() {
                 tokio::select! {
@@ -558,8 +560,35 @@ impl RegistrationBackoff {
     }
 }
 
+// A burst for one registration otherwise sends every worker through the
+// same locked registration row and provider budget. Queue locally before
+// resolving the current route. PostgreSQL still arbitrates across replicas.
+type RegistrationKey = (arkret_wire::DidCoreId, arkret_push::PushRegistrationId);
+
+#[derive(Default)]
+struct RegistrationSlots(
+    std::sync::Mutex<
+        std::collections::HashMap<RegistrationKey, std::sync::Weak<tokio::sync::Semaphore>>,
+    >,
+);
+
+impl RegistrationSlots {
+    fn for_key(&self, key: RegistrationKey) -> Arc<tokio::sync::Semaphore> {
+        let mut slots = self.0.lock().unwrap();
+        if let Some(active) = slots.get(&key).and_then(std::sync::Weak::upgrade) {
+            return active;
+        }
+        // Only live and waiting claims keep a semaphore alive.
+        slots.retain(|_, slot| slot.strong_count() != 0);
+        let active = Arc::new(tokio::sync::Semaphore::new(2));
+        slots.insert(key, Arc::downgrade(&active));
+        active
+    }
+}
+
 #[derive(Default)]
 struct DeliveryObservation {
+    registration_slot: Option<tokio::sync::OwnedSemaphorePermit>,
     app: Option<String>,
     unknown: bool,
     rejected: bool,
@@ -586,6 +615,23 @@ async fn deliver(
     ) else {
         return Ok(Action::Dead);
     };
+    match &queue.backend {
+        Backend::Postgres(pg) if !job.pending_invalidation => {
+            let slot = pg.registrations.for_key((
+                job.source_id.clone(),
+                requested.push_registration_handle.clone(),
+            ));
+            // A slow provider must leave other registrations schedulable.
+            // Deferral consumes neither a provider permit nor an attempt.
+            let Ok(permit) =
+                tokio::time::timeout(Duration::from_millis(250), slot.acquire_owned()).await
+            else {
+                return Ok(Action::Wait(Duration::from_secs(1)));
+            };
+            observation.registration_slot = Some(permit?);
+        }
+        _ => {}
+    }
     let lookup =
         state.resolve_registration(&job.source_id, target, &requested.push_registration_handle);
     let device = match tokio::time::timeout(Duration::from_secs(30), lookup).await {
