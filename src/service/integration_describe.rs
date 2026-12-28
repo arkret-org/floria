@@ -46,7 +46,7 @@ pub(super) async fn integration_describe(_depot: &mut Depot, res: &mut Response)
                 path: "/ready".to_owned(),
                 contract: "plain_text_readiness_probe.v1".to_owned(),
                 stability: "active".to_owned(),
-                todo: "readiness covers the auth and dedup dependencies only; provider upstream reachability is not probed.".to_owned(),
+                todo: "readiness checks auth, the configured retry queue and required TLS evidence. Provider reachability is not probed.".to_owned(),
             },
             IntegrationSurfaceDescriptor {
                 name: "readyz".to_owned(),
@@ -54,7 +54,7 @@ pub(super) async fn integration_describe(_depot: &mut Depot, res: &mut Response)
                 path: "/readyz".to_owned(),
                 contract: "json_strict_readiness_probe.v1".to_owned(),
                 stability: "active".to_owned(),
-                todo: "readyz checks the provider registry and Redis-backed dependencies; per-provider credentials are not validated.".to_owned(),
+                todo: "readyz checks the provider registry, configured dependencies and required TLS evidence. Provider credentials are not validated.".to_owned(),
             },
             IntegrationSurfaceDescriptor {
                 name: "metrics".to_owned(),

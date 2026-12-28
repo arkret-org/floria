@@ -6,7 +6,7 @@
 //! mTLS client certificate. Only a fixed operator endpoint receives requests.
 
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +19,6 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Client, Identity, Proxy, StatusCode};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
-use tokio::sync::Semaphore;
 
 use super::reqwest_support::{header_value, parse_retry_after};
 use super::{
@@ -52,7 +51,7 @@ static CUSTOM_STATUS_CODES: LazyLock<prometheus::IntCounterVec> = LazyLock::new(
 pub struct CustomPushkin {
     matcher: AppMatcher,
     gate: ConcurrencyGate,
-    _connection_semaphore: Arc<Semaphore>,
+    connections: ConcurrencyGate,
     client: Client,
     url: String,
     auth: CustomAuth,
@@ -88,7 +87,7 @@ impl CustomPushkin {
         )?;
         let matcher = AppMatcher::new(name)?;
         let gate = ConcurrencyGate::new(inflight_limit(app)?);
-        let connection_semaphore = Arc::new(Semaphore::new(max_connections(app)?.max(1)));
+        let connections = ConcurrencyGate::new(max_connections(app)?);
 
         let url = app
             .get_string("url")?
@@ -136,7 +135,7 @@ impl CustomPushkin {
         Ok(Self {
             matcher,
             gate,
-            _connection_semaphore: connection_semaphore,
+            connections,
             client,
             url,
             auth,
@@ -289,6 +288,9 @@ impl Pushkin for CustomPushkin {
             return Ok(crate::pushkin::DispatchOutcome::InvalidRegistration);
         }
 
+        let _connection = self.connections.acquire(self.name()).map_err(|_| {
+            DispatchError::temporary("custom pushkin connection limit reached", None)
+        })?;
         self.send_once(notification, device).await
     }
 }
@@ -324,6 +326,43 @@ fn build_http_client(proxy: Option<&str>, identity_path: Option<&Path>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pushkin::test_fixtures;
+
+    #[tokio::test]
+    async fn full_connection_budget_defers_dispatch_before_network_io() {
+        let app = AppConfig {
+            kind: "custom".to_owned(),
+            extra: [
+                ("url".to_owned(), json!("https://93.184.216.34/send")),
+                ("max_connections".to_owned(), json!(1)),
+                ("inflight_request_limit".to_owned(), json!(2)),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let name = "com.example.custom";
+        let mut pushkin =
+            CustomPushkin::new(name.into(), &app, &Config::default(), Path::new(".")).unwrap();
+        // Fail locally even if dispatch were to bypass the connection budget.
+        pushkin.url = "https://127.0.0.1/blocked".into();
+        let permit = pushkin.connections.acquire(name).unwrap();
+        let device = test_fixtures::device(name, "test-token");
+        let notification = test_fixtures::notification(vec![device.clone()], None, None);
+        let context = NotificationContext {
+            request_id: "test".to_owned(),
+            start_time: Instant::now(),
+            allow_plaintext_metadata: false,
+        };
+        let error = pushkin
+            .dispatch_notification(&notification, &device, &context)
+            .await
+            .unwrap_err();
+        assert!(error.is_temporary());
+        assert_eq!(error.to_string(), "custom pushkin connection limit reached");
+        drop(permit);
+        assert!(pushkin.connections.acquire(name).is_ok());
+    }
+
     #[test]
     fn provider_failures_do_not_embed_resolved_url_or_response_body() {
         let retryable = custom_response_error(StatusCode::BAD_GATEWAY, None);

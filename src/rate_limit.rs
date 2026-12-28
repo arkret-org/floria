@@ -427,13 +427,29 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "long-running local soak scaffold; set FLORIA_SOAK_RUN=1 to execute"]
-    fn soak_chaos_rate_limit_cleanup() {
-        if env::var("FLORIA_SOAK_RUN").ok().as_deref() != Some("1") {
-            eprintln!("set FLORIA_SOAK_RUN=1 to run the local soak/chaos scaffold");
-            return;
+    fn distinct_subjects_cannot_displace_live_quotas_at_capacity() {
+        let limiter = NotifyRateLimiter::new(config());
+        let check = |index: usize| NotifyRateLimitCheck {
+            scope: "endpoint",
+            subject: index.to_string(),
+            limit: 1,
+            units: 1,
+        };
+        for index in 0..MEMORY_RATE_LIMIT_MAX_ENTRIES {
+            limiter.check_many(&[check(index)]).unwrap();
         }
+        assert!(
+            limiter
+                .check_many(&[check(MEMORY_RATE_LIMIT_MAX_ENTRIES)])
+                .is_err()
+        );
+        assert!(limiter.check_many(&[check(0)]).is_err());
+        assert_eq!(memory_counter_len(&limiter), MEMORY_RATE_LIMIT_MAX_ENTRIES);
+    }
 
+    #[test]
+    #[ignore = "long-running wall-clock expiry test"]
+    fn soak_chaos_rate_limit_cleanup() {
         let notifications_per_minute = env_usize("FLORIA_SOAK_NOTIFICATIONS_PER_MINUTE", 10_000);
         let minutes = env_usize("FLORIA_SOAK_MINUTES", 30);
         let realtime = env::var("FLORIA_SOAK_REALTIME").ok().as_deref() == Some("1");
@@ -488,6 +504,7 @@ mod tests {
         env::var(name)
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
             .unwrap_or(default)
     }
 

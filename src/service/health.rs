@@ -64,11 +64,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     } else {
         warnings.push("rate_limit_enabled".to_owned());
     }
-    if secret_manager_in_use {
-        score += 1;
-    } else {
-        warnings.push("secret_manager_in_use".to_owned());
-    }
+    warnings.push("secret_manager_in_use".to_owned());
     // provider_credential_rotation: floria handles APNs / FCM /
     // VAPID creds via the pushkin registry — rotation is operationally
     // manual today.

@@ -172,22 +172,12 @@ pub(super) async fn push_status(req: &mut Request, depot: &mut Depot, res: &mut 
 
 /// Default page size for the dead-letter snapshot route.
 const DEAD_LETTER_SNAPSHOT_DEFAULT_LIMIT: usize = 100;
-/// Hard cap so an operator typo cannot ask a Redis backend to
-/// deserialize an unbounded LRANGE in one request.
+/// Bound the number of dead-letter records read in one request.
 const DEAD_LETTER_SNAPSHOT_MAX_LIMIT: usize = 1000;
 
-/// `GET /_floria/admin/push/dead-letters?limit=N` — operator snapshot of
-/// the push retry dead-letter ring (newest first), for inspecting
-/// exhausted-retry envelopes and extracting them for manual replay.
-/// Backed by [`crate::retry_queue::RetryQueue::dead_letter_snapshot_async`];
-/// returns 503 when the notify retry queue is disabled.
-///
-/// Every envelope is serialized to JSON and passed through
-/// [`crate::sanitize::strip_egress_only_keys`] before it is rendered, so
-/// gateway-internal routing/audit fields (`route_tokens`,
-/// `realm_route_token`, `scope_route_token`, …)
-/// can never leak through this operator surface even if the envelope
-/// shape grows such fields later.
+/// Return the newest dead letters as a closed metadata projection. Never
+/// serialize a retry envelope, its notification payload or its route tokens.
+/// The PostgreSQL retry queue must be enabled and available.
 #[handler]
 pub(super) async fn push_dead_letters(req: &mut Request, depot: &mut Depot, res: &mut Response) {
     let started = Instant::now();

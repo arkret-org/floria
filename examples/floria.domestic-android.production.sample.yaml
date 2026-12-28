@@ -185,7 +185,7 @@ apps:
     send_badge_counts: true
     extra:
       callback.id: push-receipt
-      callback.param: matrix
+      callback.param: arkret
     timed_display:
       overtimeDisplay: true
       showStartTime: 1735707600000

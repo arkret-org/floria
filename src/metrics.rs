@@ -187,6 +187,14 @@ static RETRY_QUEUE_DEPTH_GAUGE: LazyLock<IntGauge> = LazyLock::new(|| {
     .expect("register floria_retry_queue_depth")
 });
 
+static RETRY_QUEUE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+    register_int_gauge!(
+        "floria_retry_queue_reserved_bytes",
+        "Bytes reserved for pending encrypted jobs, including leased work"
+    )
+    .expect("register floria_retry_queue_reserved_bytes")
+});
+
 static CIRCUIT_BREAKER_DEFERRALS: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
         "floria_circuit_breaker_deferrals_total",
@@ -202,6 +210,7 @@ pub fn init() {
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_PROVIDER_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_APP_COUNTER);
+    LazyLock::force(&NOTIFY_DELIVERY_BY_SCOPE_COUNTER);
     LazyLock::force(&NOTIFY_RATE_LIMIT_REJECT_COUNTER);
     LazyLock::force(&NOTIFY_DEDUP_LOOKUP_COUNTER);
     LazyLock::force(&AUDIT_DIVERT_COUNTER);
@@ -216,16 +225,9 @@ pub fn init() {
     LazyLock::force(&NOTIFY_HANDLE_HISTOGRAM);
     LazyLock::force(&REQUESTS_IN_FLIGHT_GAUGE);
     LazyLock::force(&RETRY_QUEUE_DEPTH_GAUGE);
+    LazyLock::force(&RETRY_QUEUE_BYTES);
     LazyLock::force(&CIRCUIT_BREAKER_DEFERRALS);
 }
-
-static RETRY_QUEUE_BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
-    register_int_gauge!(
-        "floria_retry_queue_reserved_bytes",
-        "Bytes reserved for pending encrypted jobs, including leased work"
-    )
-    .expect("register floria_retry_queue_reserved_bytes")
-});
 
 pub fn set_retry_queue_usage(depth: i64, bytes: i64) {
     RETRY_QUEUE_DEPTH_GAUGE.set(depth);

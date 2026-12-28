@@ -33,19 +33,14 @@ cargo fmt --check
 cargo check
 cargo test --lib
 cargo test --test provider_payload_strictness
-cargo test --test sample_config_parse
+cargo test --test config_schema
 cargo test --test property_provider_payload
 .\scripts\local-supply-chain.ps1 -Image floria:local-security-review -SkipCosign
 ```
 
-Optional environment-backed tests:
+Optional wall-clock expiry test for the memory rate limiter
 
 ```powershell
-$env:FLORIA_REDIS_URL="redis://127.0.0.1:6379/0"
-$env:FLORIA_REDIS_DEDUP_LOAD_RUN="1"
-cargo test redis_dedup_ttl_load --lib -- --ignored
-
-$env:FLORIA_SOAK_RUN="1"
 cargo test soak_chaos_rate_limit_cleanup --lib -- --ignored
 ```
 
@@ -131,7 +126,7 @@ or open follow-up tickets:
    `scope_kind=realm` and does not provide per-Realm backlog counts.
 3. Every notify caller requires a configured signing key and shared replay protection across replicas.
 4. **Takedown notification path is not implemented** — there is no
-   takedown-notification handler yet (TODO(P5-impl)). No placeholder
+   takedown-notification handler yet. No placeholder
    metric is exported for it; the counter and stub were removed so the
    `/metrics` surface only reflects implemented paths.
 5. **Internal endpoints share the public listener** — see
