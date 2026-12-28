@@ -11,10 +11,10 @@ use super::{normalize_listen_addr, string_or_vec, validate_bearer_token_hashes};
 pub const PQ_TLS_DEPLOYMENT_PROBE_ENV: &str = "ARKRET_PQ_TLS_DEPLOYMENT_PROBE";
 pub const PQ_TLS_SUCCESS_VALUES: [&str; 3] = ["verified", "x25519mlkem768", "tls13+x25519mlkem768"];
 pub const PQ_TLS_APPLIES_TO_PROFILES: [&str; 4] = [
-    "ak.profile.high_security_organization.v1",
-    "ak.profile.sovereign_deployment.v1",
-    "ak.profile.sovereign_enclave.v1",
-    "ak.profile.isolated_sovereign_network.v1",
+    arkret_wire::ProfileId::HIGH_SECURITY_ORGANIZATION_V1,
+    arkret_wire::ProfileId::SOVEREIGN_DEPLOYMENT_V1,
+    arkret_wire::ProfileId::SOVEREIGN_ENCLAVE_V1,
+    arkret_wire::ProfileId::ISOLATED_SOVEREIGN_NETWORK_V1,
 ];
 
 pub fn is_valid_pq_tls_probe_value(value: &str) -> bool {
