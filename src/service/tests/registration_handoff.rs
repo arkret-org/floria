@@ -37,9 +37,7 @@ fn sign_handoff_request(seed: [u8; 32], target_uri: &str, body: &[u8]) -> (Strin
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    let components = format!(
-        "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\")"
-    );
+    let components = "(\"@method\" \"@target-uri\" \"@authority\" \"content-digest\" \"source-service-id\" \"destination-service-id\")".to_owned();
     let nonce = arkret_signatures::http_signature::fresh_transport_nonce().unwrap();
     let parameters = format!(
         "{components};created={now};expires={};nonce=\"{nonce}\";keyid=\"did:web:sync.example.com#push\";alg=\"ed25519\"",
@@ -73,25 +71,33 @@ async fn configured_handoff_test_service(
     let gateway_did = arkret_wire::Did::new("did:web:push.example.com").unwrap();
     let gateway_id = arkret_wire::project_did_to_core_id(&gateway_did).unwrap();
     let receipt_seed = [7_u8; 32];
-    let mut handoff = RegistrationHandoffConfig::default();
-    handoff.postgres_url = Some(postgres_url);
-    handoff.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-    handoff.receipt_signing_key_seed_hex = Some(hex::encode(receipt_seed));
-    handoff.receipt_verification_method = Some("did:web:push.example.com#receipt".to_owned());
+    let handoff = RegistrationHandoffConfig {
+        postgres_url: Some(postgres_url),
+        encryption_key_hex: Some(hex::encode([11_u8; 32])),
+        receipt_signing_key_seed_hex: Some(hex::encode(receipt_seed)),
+        receipt_verification_method: Some("did:web:push.example.com#receipt".to_owned()),
+        ..Default::default()
+    };
 
     let request_seed = [1_u8; 32];
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(hex::encode(
-        SigningKey::from_bytes(&request_seed)
-            .verifying_key()
-            .to_bytes(),
-    ));
-    let mut auth = NotifyAuthConfig::default();
-    auth.gateway_service_did = Some(gateway_did.as_str().to_owned());
-    auth.replay_window_seconds = 300;
-    auth.service_principals =
-        HashMap::from([("ak:did_core:web:sync.example.com".to_owned(), principal)]);
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(hex::encode(
+            SigningKey::from_bytes(&request_seed)
+                .verifying_key()
+                .to_bytes(),
+        )),
+        ..Default::default()
+    };
+    let auth = NotifyAuthConfig {
+        gateway_service_did: Some(gateway_did.as_str().to_owned()),
+        replay_window_seconds: 300,
+        service_principals: HashMap::from([(
+            "ak:did_core:web:sync.example.com".to_owned(),
+            principal,
+        )]),
+        ..Default::default()
+    };
 
     let mut state = AppState::new(Arc::new(PushkinRegistry::new(HashMap::new())));
     state.notify_auth = auth;

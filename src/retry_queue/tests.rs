@@ -82,12 +82,13 @@ async fn isolated_handoff_store(
     )
     .unwrap();
     let table = format!("floria_retry_handoff_{}", uuid::Uuid::new_v4().simple());
-    let mut config = crate::config::RegistrationHandoffConfig::default();
-    config.postgres_url = Some(postgres_url.to_owned());
-    config.table = table.clone();
-    config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-    config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-    config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
+    let config = crate::config::RegistrationHandoffConfig {
+        postgres_url: Some(postgres_url.to_owned()),
+        table: table.clone(),
+        encryption_key_hex: Some(hex::encode([11_u8; 32])),
+        receipt_signing_key_seed_hex: Some(hex::encode([7_u8; 32])),
+        receipt_verification_method: Some("did:web:gateway.example#receipt".to_owned()),
+    };
     let store = Arc::new(
         crate::registration_handoff::RegistrationHandoffStore::from_config(
             &config,
@@ -222,11 +223,13 @@ async fn handoff_retry_uses_exact_source_and_honors_revocation() {
         &arkret_wire::Did::new("did:web:gateway.example").unwrap(),
     )
     .unwrap();
-    let mut config = crate::config::RegistrationHandoffConfig::default();
-    config.postgres_url = Some(postgres_url);
-    config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-    config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-    config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
+    let config = crate::config::RegistrationHandoffConfig {
+        postgres_url: Some(postgres_url),
+        encryption_key_hex: Some(hex::encode([11_u8; 32])),
+        receipt_signing_key_seed_hex: Some(hex::encode([7_u8; 32])),
+        receipt_verification_method: Some("did:web:gateway.example#receipt".to_owned()),
+        ..Default::default()
+    };
     let store = Arc::new(
         crate::registration_handoff::RegistrationHandoffStore::from_config(
             &config,
@@ -621,7 +624,9 @@ async fn postgres_concurrent_admission_and_stable_overload_receipts() {
         ]
     );
     assert_eq!(
-        a.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        a.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (1, bytes as i64)
     );
     let claim = a.claim().await.unwrap().unwrap();
@@ -646,13 +651,17 @@ async fn postgres_concurrent_admission_and_stable_overload_receipts() {
         matches!(exact.decide(&key("retry"),plan()).await.unwrap(),Decision::Committed(r) if r==response)
     );
     assert_eq!(
-        a.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        a.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (1, bytes as i64)
     );
     let claim = b.claim().await.unwrap().unwrap();
     assert!(b.settle(claim, Action::Delivered).await.unwrap());
     assert_eq!(
-        a.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        a.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (0, 0)
     );
 }
@@ -708,7 +717,9 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     );
     assert!(matches!(b.decide(&s, None).await.unwrap(), Decision::Miss));
     assert_eq!(
-        b.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        b.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (0, 0)
     );
     assert!(b.claim().await.unwrap().is_none());
@@ -734,7 +745,10 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         b.decide(&conflict, plan()).await.unwrap(),
         Decision::Conflict
     ));
-    let (depth, bytes) = a.run(async |pg| pg.maintain(1024).await).await.unwrap();
+    let (depth, bytes) = a
+        .run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+        .await
+        .unwrap();
     assert_eq!(depth, 2);
     assert!(bytes > 0);
     // Exercise the regular admission and replay paths, including more than
@@ -753,7 +767,9 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         ));
     }
     assert_eq!(
-        a.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        a.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (depth, bytes)
     );
     assert!(matches!(
@@ -781,7 +797,10 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     a.checkpoint(&stale).await.unwrap();
     assert!(b.claim().await.unwrap().is_none());
     assert!(a.settle(first, Action::Delivered).await.unwrap());
-    let usage = a.run(async |pg| pg.maintain(1024).await).await.unwrap();
+    let usage = a
+        .run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+        .await
+        .unwrap();
     assert_eq!(usage.0, 1);
     drop(a);
     drop(b);
@@ -794,6 +813,12 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     assert_eq!(stale.id, recovered.id);
     assert_eq!(recovered.job.attempts, 3);
     assert_eq!(recovered.job.last_error, "provider result unknown");
+    let (id, lease) = (stale.id, stale.lease);
+    assert!(
+        !c.run(async move |pg| pg.stale_quarantine(id, lease).await)
+            .await
+            .unwrap()
+    );
     assert!(c.checkpoint(&stale).await.is_err());
     assert!(!c.settle(stale, Action::Delivered).await.unwrap());
     assert!(
@@ -802,14 +827,18 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
             .unwrap()
     );
     assert_eq!(
-        c.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        c.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         usage
     );
     let last = c.claim().await.unwrap().unwrap();
     assert!(c.settle(last, Action::Dead).await.unwrap());
     assert_eq!(c.dead_letter_snapshot_async(2).await.unwrap().len(), 1);
     assert_eq!(
-        c.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        c.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (0, 0)
     );
     let other = Submission {
@@ -823,12 +852,36 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     assert!(c.claim().await.unwrap().is_none());
     assert!(c.claim().await.unwrap().is_none());
     assert_eq!(
-        c.run(async |pg| pg.maintain(1024).await).await.unwrap(),
+        c.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
+            .await
+            .unwrap(),
         (0, 0)
     );
-    c.run(async |pg| pg.check_quarantine_and_cleanup().await)
-        .await
-        .unwrap();
+    let quarantined = c.quarantined(10).await.unwrap();
+    assert_eq!(quarantined.len(), 2);
+    assert!(
+        quarantined
+            .iter()
+            .all(|row| row.as_object().unwrap().len() == 3 && row["payload_bytes"] == 6)
+    );
+    assert!(matches!(
+        c.decide(&other, None).await.unwrap(),
+        Decision::Replay(_)
+    ));
+    let (one, two) = tokio::join!(
+        c.run(Store::prune_expired_for_test),
+        c.run(Store::prune_expired_for_test)
+    );
+    assert_eq!(one.unwrap(), (0, 0));
+    assert_eq!(two.unwrap(), (0, 0));
+    assert!(c.quarantined(10).await.unwrap().is_empty());
+    assert!(matches!(
+        c.decide(&other, None).await.unwrap(),
+        Decision::Miss
+    ));
+    c.run(async |pg| pg.maintain(0).await).await.unwrap();
+    assert!(c.dead_letter_snapshot_async(1).await.unwrap().is_empty());
+    c.run(Store::prune_expired_for_test).await.unwrap();
 }
 
 #[test]
@@ -889,4 +942,110 @@ async fn registration_slots_isolate_bursts_and_release_idle_keys() {
     drop((third, second, independent));
     let _active = slots.for_key(other);
     assert_eq!(slots.0.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn supervision_replaces_a_crashed_lane_and_escalates_repeated_exits() {
+    let queue = Arc::new(RetryQueue::memory(Default::default()));
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut lanes = tokio::task::JoinSet::new();
+    let (ready, mut running) = tokio::sync::mpsc::channel(8);
+    for index in 0..8 {
+        let queue = queue.clone();
+        let rx = rx.clone();
+        let ready = ready.clone();
+        lanes.spawn(async move {
+            let mut first = true;
+            supervise(&queue, "dispatch", rx, |mut stop| {
+                let crash = std::mem::take(&mut first) && index == 0;
+                let ready = ready.clone();
+                async move {
+                    assert!(!crash, "injected exit");
+                    ready.send(index).await.unwrap();
+                    let _ = stop.changed().await;
+                }
+            })
+            .await
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..8 {
+        seen.insert(
+            tokio::time::timeout(Duration::from_secs(5), running.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    assert_eq!(seen.len(), 8);
+    assert!(queue.workers_healthy());
+    tx.send(true).unwrap();
+    while let Some(result) = lanes.join_next().await {
+        assert!(result.unwrap());
+    }
+    let (_tx, rx) = tokio::sync::watch::channel(false);
+    assert!(!supervise(&queue, "maintenance", rx, |_| async {}).await);
+    assert!(queue.ready().await.is_err());
+}
+
+#[tokio::test]
+async fn provider_future_is_cancelled_before_the_settlement_margin() {
+    let url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL").unwrap();
+    let (store, gateway, _) = isolated_handoff_store(&url).await;
+    let source = arkret_wire::DidCoreId::new("ak:did_core:web:station.example").unwrap();
+    let notification = test_notification();
+    let request = active_handoff_request(
+        &notification.devices[0].push_registration_handle,
+        "slow-route",
+        None,
+    );
+    store.apply(source.clone(), gateway, request).await.unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(RejectingPushkin {
+        calls: calls.clone(),
+        started: None,
+        release: Some(Arc::new(tokio::sync::Notify::new())),
+    });
+    let mut state = crate::AppState::new(Arc::new(crate::pushkin::PushkinRegistry::new(
+        HashMap::from([(
+            "org.arkret.fixture".to_owned(),
+            provider as Arc<dyn crate::pushkin::Pushkin>,
+        )]),
+    )));
+    state.registration_handoff = Some(store);
+    let queue = Arc::new(RetryQueue::memory(Default::default()));
+    let mut claim = Claim {
+        id: 1,
+        lease: 1,
+        permit: None,
+        deadline: tokio::time::Instant::now() + SETTLEMENT_MARGIN + Duration::from_secs(1),
+        job: RetryEnvelope::new(
+            "slow",
+            "org.arkret.fixture",
+            source,
+            notification,
+            Duration::ZERO,
+            "",
+        )
+        .with_attempt(0),
+    };
+    let mut observation = DeliveryObservation::default();
+    let action = tokio::time::timeout(
+        Duration::from_secs(4),
+        deliver(
+            &queue,
+            &state,
+            &mut claim,
+            &mut RegistrationBackoff::default(),
+            &mut observation,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(action, Action::Wait(_)));
+    assert!(observation.unknown);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(claim.job.attempts, 1);
+    assert!(claim.deadline > tokio::time::Instant::now());
 }

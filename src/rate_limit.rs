@@ -1,14 +1,12 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use arkret_server::MemoryUniformWindowRateLimiter;
-use redis::Commands;
 
 use crate::auth::redact_url_credentials;
 use crate::config::NotifyRateLimitConfig;
 use crate::nonce_store::RedisFailurePolicy;
-use crate::redis_support::{RedisConnection, RedisPool};
+use crate::redis_support::RedisPool;
 
 #[derive(Debug, Clone)]
 pub struct NotifyRateLimitCheck {
@@ -95,7 +93,7 @@ impl NotifyRateLimiter {
             window: Duration::from_secs(config.window_seconds.max(1)),
             config,
             backend: RateLimiterBackend::Redis(RedisRateLimiter {
-                pool: RedisPool::from_client(client, target_label.clone())?,
+                pool: RedisPool::from_client(client, target_label.clone()),
                 target_label,
                 key_prefix: crate::config::trimmed_or(&key_prefix.into(), "floria").to_owned(),
                 failure_policy,
@@ -114,50 +112,27 @@ impl NotifyRateLimiter {
         }
     }
 
-    pub fn ready(&self) -> Result<(), String> {
+    pub async fn ready(&self) -> Result<(), String> {
         match &self.backend {
             RateLimiterBackend::Memory(_) => Ok(()),
-            RateLimiterBackend::Redis(backend) => {
-                backend.ready().map_err(|error| error.to_string())
-            }
+            RateLimiterBackend::Redis(backend) => backend
+                .pool
+                .ready()
+                .await
+                .map_err(|error| error.to_string()),
         }
     }
 
-    pub fn check_many(
+    pub async fn check_many_async(
         &self,
         checks: &[NotifyRateLimitCheck],
     ) -> Result<(), NotifyRateLimitRejection> {
         if checks.is_empty() {
             return Ok(());
         }
-
         match &self.backend {
             RateLimiterBackend::Memory(backend) => backend.check_many(checks),
-            RateLimiterBackend::Redis(backend) => backend.check_many(self.window, checks),
-        }
-    }
-
-    /// Async-safe [`Self::check_many`]: the in-memory backend runs inline
-    /// (lock-bounded, non-blocking) while the Redis backend — which opens
-    /// a blocking connection and runs a blocking EVAL — is offloaded to
-    /// `spawn_blocking` so it never stalls a tokio worker thread
-    /// (FLO-02-002).
-    pub async fn check_many_async(
-        self: &Arc<Self>,
-        checks: &[NotifyRateLimitCheck],
-    ) -> Result<(), NotifyRateLimitRejection> {
-        if checks.is_empty() {
-            return Ok(());
-        }
-        match &self.backend {
-            RateLimiterBackend::Memory(backend) => backend.check_many(checks),
-            RateLimiterBackend::Redis(_) => {
-                let this = Arc::clone(self);
-                let checks = checks.to_vec();
-                tokio::task::spawn_blocking(move || this.check_many(&checks))
-                    .await
-                    .unwrap_or(Ok(()))
-            }
+            RateLimiterBackend::Redis(backend) => backend.check_many(self.window, checks).await,
         }
     }
 }
@@ -191,7 +166,7 @@ const MEMORY_RATE_LIMIT_MAX_ENTRIES: usize = 100_000;
 
 /// Lua script that performs an all-or-nothing rate limit check across N
 /// (key, limit, units) triples. ARGV is `[ttl_secs, limit_1, units_1, ...,
-/// limit_n, units_n]`. Returns 0 on success or a 1-based index of the
+/// limit_n, units_n]`. Returns (index, TTL) with zero for success or a 1-based index of the
 /// failing check; failed checks roll back any earlier increments so the
 /// overall semantic matches the in-memory all-or-nothing path.
 const RATE_LIMIT_LUA: &str = r#"
@@ -209,44 +184,18 @@ for i = 1, n do
       local rollback_units = tonumber(ARGV[3 + (j - 1) * 2])
       redis.call('DECRBY', KEYS[j], rollback_units)
     end
-    return i
+    return {i, redis.call("TTL",KEYS[i])}
   end
 end
-return 0
+return {0, 0}
 "#;
 
 impl RedisRateLimiter {
-    fn ready(&self) -> Result<()> {
-        self.pool.ready()
-    }
-
-    fn check_many(
+    async fn check_many(
         &self,
         window: Duration,
         checks: &[NotifyRateLimitCheck],
     ) -> Result<(), NotifyRateLimitRejection> {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                if self.failure_policy.is_strict() {
-                    tracing::warn!(error = %error, backend = %self.target_label, "failed to connect to Redis rate limit cache; failing closed (strict)");
-                    // Use the first check as the rejection subject. The
-                    // strict policy treats backend unavailability as a
-                    // 429 so callers back off instead of overwhelming a
-                    // recovering Redis.
-                    let check = &checks[0];
-                    return Err(NotifyRateLimitRejection {
-                        scope: check.scope,
-                        subject: check.subject.clone(),
-                        limit: check.limit,
-                        retry_after: window.max(Duration::from_secs(1)),
-                    });
-                }
-                tracing::warn!(error = %error, backend = %self.target_label, "failed to connect to Redis rate limit cache; allowing request");
-                return Ok(());
-            }
-        };
-
         let ttl_secs = window.as_secs().max(1);
         let keys = checks
             .iter()
@@ -265,68 +214,32 @@ impl RedisRateLimiter {
             script.arg(check.units);
         }
 
-        let result: redis::RedisResult<i64> = script.query(&mut connection);
-        match result {
-            Ok(0) => Ok(()),
-            Ok(index) if index >= 1 && (index as usize) <= checks.len() => {
-                let check = &checks[(index as usize) - 1];
-                Err(NotifyRateLimitRejection {
-                    scope: check.scope,
-                    subject: check.subject.clone(),
-                    limit: check.limit,
-                    retry_after: self.retry_after_for(
-                        &mut connection,
-                        &keys[(index as usize) - 1],
-                        window,
-                    ),
-                })
-            }
-            Ok(other) => {
-                tracing::warn!(
-                    backend = %self.target_label,
-                    "unexpected Redis rate limit script return value `{other}`; allowing request"
-                );
-                Ok(())
-            }
-            Err(error) => {
-                if self.failure_policy.is_strict() {
-                    tracing::warn!(error = %error, backend = %self.target_label, "Redis rate limit script failed; failing closed (strict)");
-                    let check = &checks[0];
-                    return Err(NotifyRateLimitRejection {
-                        scope: check.scope,
-                        subject: check.subject.clone(),
-                        limit: check.limit,
-                        retry_after: window.max(Duration::from_secs(1)),
-                    });
+        let (index, ttl) = match self.pool.query::<(i64, i64)>(&script).await {
+            Ok((0, 0)) => return Ok(()),
+            Ok((i, ttl)) if (1..=checks.len() as i64).contains(&i) => (i as usize - 1, ttl),
+            result => {
+                let strict = self.failure_policy.is_strict();
+                crate::metrics::rate_limit_backend_failure();
+                tracing::warn!(?result,strict,backend=%self.target_label,"Redis rate limit check failed");
+                if !strict {
+                    return Ok(());
                 }
-                tracing::warn!(error = %error, backend = %self.target_label, "Redis rate limit script failed; allowing request");
-                Ok(())
+                (0, 0)
             }
-        }
+        };
+        let check = &checks[index];
+        Err(NotifyRateLimitRejection {
+            scope: check.scope,
+            subject: check.subject.clone(),
+            limit: check.limit,
+            retry_after: if ttl > 0 {
+                Duration::from_secs(ttl as u64)
+            } else {
+                window.max(Duration::from_secs(1))
+            },
+        })
     }
 
-    fn retry_after_for(
-        &self,
-        connection: &mut RedisConnection,
-        key: &str,
-        window: Duration,
-    ) -> Duration {
-        match connection.ttl::<_, i64>(key) {
-            Ok(seconds) if seconds > 0 => Duration::from_secs(seconds as u64),
-            _ => window,
-        }
-        .max(Duration::from_secs(1))
-    }
-
-    fn connection(&self) -> Result<RedisConnection> {
-        self.pool.connection()
-    }
-
-    /// Wrap the dynamic component in Redis cluster hash tags so every
-    /// counter for a given subject hashes to the same slot — the EVAL
-    /// script touches each KEYS[i] independently so this is mostly a
-    /// stylistic guarantee, but it lets all per-subject keys share a
-    /// node when operators run a clustered Redis.
     fn counter_key(&self, scope: &str, subject: &str) -> String {
         format!("{}:rl:{scope}:{{{subject}}}", self.key_prefix)
     }
@@ -343,14 +256,15 @@ mod tests {
     use super::*;
 
     fn config() -> NotifyRateLimitConfig {
-        let mut config = NotifyRateLimitConfig::default();
-        config.window_seconds = 60;
-        config.per_origin_service = Some(1);
-        config
+        NotifyRateLimitConfig {
+            window_seconds: 60,
+            per_origin_service: Some(1),
+            ..Default::default()
+        }
     }
 
-    #[test]
-    fn rejects_when_limit_is_exceeded() {
+    #[tokio::test]
+    async fn rejects_when_limit_is_exceeded() {
         let limiter = NotifyRateLimiter::new(config());
         let checks = vec![NotifyRateLimitCheck {
             scope: "origin_service",
@@ -359,8 +273,8 @@ mod tests {
             units: 1,
         }];
 
-        assert!(limiter.check_many(&checks).is_ok());
-        let rejection = limiter.check_many(&checks).unwrap_err();
+        assert!(limiter.check_many_async(&checks).await.is_ok());
+        let rejection = limiter.check_many_async(&checks).await.unwrap_err();
         assert_eq!(rejection.scope, "origin_service");
         assert_eq!(rejection.subject, "ak:did_core:web:sync.example.com");
         assert_eq!(rejection.limit, 1);
@@ -380,13 +294,15 @@ mod tests {
         assert!(error.contains("invalid notify_rate_limits redis_url"));
     }
 
-    #[test]
-    fn rolls_back_earlier_increments_when_a_later_check_fails() {
+    #[tokio::test]
+    async fn rolls_back_earlier_increments_when_a_later_check_fails() {
         // Memory all-or-nothing semantic: even if check #1 would have
         // accepted, when check #2 trips its limit, neither counter is
         // committed.
-        let mut config = NotifyRateLimitConfig::default();
-        config.window_seconds = 60;
+        let config = NotifyRateLimitConfig {
+            window_seconds: 60,
+            ..Default::default()
+        };
         let limiter = NotifyRateLimiter::new(config);
 
         // Pre-saturate the second counter at limit=1.
@@ -396,7 +312,7 @@ mod tests {
             limit: 1,
             units: 1,
         }];
-        assert!(limiter.check_many(&saturate).is_ok());
+        assert!(limiter.check_many_async(&saturate).await.is_ok());
 
         // A combined batch should fail without consuming the new
         // origin_service budget.
@@ -414,7 +330,7 @@ mod tests {
                 units: 1,
             },
         ];
-        assert!(limiter.check_many(&combined).is_err());
+        assert!(limiter.check_many_async(&combined).await.is_err());
 
         // origin_service should still be free for a fresh single check.
         let probe = vec![NotifyRateLimitCheck {
@@ -423,11 +339,11 @@ mod tests {
             limit: 1,
             units: 1,
         }];
-        assert!(limiter.check_many(&probe).is_ok());
+        assert!(limiter.check_many_async(&probe).await.is_ok());
     }
 
-    #[test]
-    fn distinct_subjects_cannot_displace_live_quotas_at_capacity() {
+    #[tokio::test]
+    async fn distinct_subjects_cannot_displace_live_quotas_at_capacity() {
         let limiter = NotifyRateLimiter::new(config());
         let check = |index: usize| NotifyRateLimitCheck {
             scope: "endpoint",
@@ -436,20 +352,21 @@ mod tests {
             units: 1,
         };
         for index in 0..MEMORY_RATE_LIMIT_MAX_ENTRIES {
-            limiter.check_many(&[check(index)]).unwrap();
+            limiter.check_many_async(&[check(index)]).await.unwrap();
         }
         assert!(
             limiter
-                .check_many(&[check(MEMORY_RATE_LIMIT_MAX_ENTRIES)])
+                .check_many_async(&[check(MEMORY_RATE_LIMIT_MAX_ENTRIES)])
+                .await
                 .is_err()
         );
-        assert!(limiter.check_many(&[check(0)]).is_err());
+        assert!(limiter.check_many_async(&[check(0)]).await.is_err());
         assert_eq!(memory_counter_len(&limiter), MEMORY_RATE_LIMIT_MAX_ENTRIES);
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "long-running wall-clock expiry test"]
-    fn soak_chaos_rate_limit_cleanup() {
+    async fn soak_chaos_rate_limit_cleanup() {
         let notifications_per_minute = env_usize("FLORIA_SOAK_NOTIFICATIONS_PER_MINUTE", 10_000);
         let minutes = env_usize("FLORIA_SOAK_MINUTES", 30);
         let realtime = env::var("FLORIA_SOAK_REALTIME").ok().as_deref() == Some("1");
@@ -459,8 +376,10 @@ mod tests {
             Duration::from_secs(1)
         };
 
-        let mut config = NotifyRateLimitConfig::default();
-        config.window_seconds = window.as_secs();
+        let config = NotifyRateLimitConfig {
+            window_seconds: window.as_secs(),
+            ..Default::default()
+        };
         let limiter = NotifyRateLimiter::new(config);
 
         for minute in 0..minutes {
@@ -472,7 +391,8 @@ mod tests {
                     units: 1,
                 };
                 limiter
-                    .check_many(&[check])
+                    .check_many_async(&[check])
+                    .await
                     .expect("soak rate-limit check should accept unique subjects");
             }
 
@@ -482,7 +402,7 @@ mod tests {
                 "rate-limit counters grew beyond one active window: {live_counters}"
             );
 
-            std::thread::sleep(window + Duration::from_millis(50));
+            tokio::time::sleep(window + Duration::from_millis(50)).await;
             let cleanup_probe = NotifyRateLimitCheck {
                 scope: "soak_cleanup_probe",
                 subject: format!("minute-{minute}"),
@@ -490,7 +410,8 @@ mod tests {
                 units: 1,
             };
             limiter
-                .check_many(&[cleanup_probe])
+                .check_many_async(&[cleanup_probe])
+                .await
                 .expect("cleanup probe should be accepted");
             assert_eq!(
                 memory_counter_len(&limiter),
@@ -513,5 +434,43 @@ mod tests {
             RateLimiterBackend::Memory(backend) => backend.counters.entry_count(),
             RateLimiterBackend::Redis(_) => unreachable!("soak scaffold uses memory backend"),
         }
+    }
+
+    #[tokio::test]
+    async fn redis_limit_is_atomic_and_strict_outages_reject() {
+        let url = env::var("FLORIA_REDIS_TEST_URL").unwrap();
+        let prefix = uuid::Uuid::new_v4().to_string();
+        let limiter = |url: &str, policy| {
+            NotifyRateLimiter::redis_with_policy(config(), url, &prefix, policy).unwrap()
+        };
+        let check = |id: &str| NotifyRateLimitCheck {
+            scope: "origin_service",
+            subject: id.to_owned(),
+            limit: 1,
+            units: 1,
+        };
+        let first = limiter(&url, RedisFailurePolicy::Strict);
+        let second = limiter(&url, RedisFailurePolicy::Strict);
+        first.check_many_async(&[check("a")]).await.unwrap();
+        let err = second
+            .check_many_async(&[check("b"), check("a")])
+            .await
+            .unwrap_err();
+        assert_eq!(err.subject, "a");
+        assert!(err.retry_after > Duration::ZERO);
+        first.check_many_async(&[check("b")]).await.unwrap();
+        let unavailable = "redis://127.0.0.1:0/";
+        assert!(
+            limiter(unavailable, RedisFailurePolicy::Strict)
+                .check_many_async(&[check("c")])
+                .await
+                .is_err()
+        );
+        assert!(
+            limiter(unavailable, RedisFailurePolicy::Permissive)
+                .check_many_async(&[check("c")])
+                .await
+                .is_ok()
+        );
     }
 }

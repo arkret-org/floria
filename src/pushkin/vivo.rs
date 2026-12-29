@@ -45,7 +45,7 @@ struct VivoAuth {
     app_id: Value,
     app_id_string: String,
     app_key: String,
-    app_secret: String,
+    app_secret: zeroize::Zeroizing<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,14 +129,14 @@ impl VivoPushkin {
             gate: ConcurrencyGate::new(inflight_limit(app)?),
             transport: OemTransport::new(
                 &VIVO_METRICS,
-                build_reqwest_client(config, "floria")?,
+                build_reqwest_client(config)?,
                 max_connections(app)?,
             ),
             auth: VivoAuth {
                 app_id,
                 app_id_string,
                 app_key,
-                app_secret,
+                app_secret: app_secret.into(),
             },
             auth_endpoint: auth_url,
             send_endpoint,
@@ -165,22 +165,6 @@ impl VivoPushkin {
                 send_badge_counts: app.get_bool("send_badge_counts")?.unwrap_or(true),
             },
         })
-    }
-
-    async fn access_token(&self) -> Result<String, DispatchError> {
-        if let Some(token) = self.token_cache.valid_token().await {
-            return Ok(token);
-        }
-        let _refresh = self.token_cache.begin_refresh().await;
-        if let Some(token) = self.token_cache.valid_token().await {
-            return Ok(token);
-        }
-
-        self.fetch_access_token().await
-    }
-
-    async fn invalidate_token(&self) {
-        self.token_cache.invalidate().await;
     }
 
     async fn fetch_access_token(&self) -> Result<String, DispatchError> {
@@ -358,7 +342,10 @@ impl VivoPushkin {
         device: &GatewayRegistration,
         allow_visible_notification: bool,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
-        let token = self.access_token().await?;
+        let token = self
+            .token_cache
+            .get_or_refresh(self.fetch_access_token())
+            .await?;
         let body = self.build_request_body(notification, device, allow_visible_notification)?;
         if body.is_empty() {
             return Ok(crate::pushkin::DispatchOutcome::Accepted);
@@ -388,7 +375,7 @@ impl VivoPushkin {
             || response.status == StatusCode::FORBIDDEN
             || looks_like_vivo_auth_issue(&response.body)
         {
-            self.invalidate_token().await;
+            self.token_cache.invalidate_if_matches(&token).await;
             return Err(DispatchError::temporary(
                 vivo_error_message(&response.body, response.status),
                 response
@@ -638,7 +625,7 @@ mod tests {
                 app_id: Value::Number(10004.into()),
                 app_id_string: "10004".to_owned(),
                 app_key: "25509283-3767-4b9e-83fe-b6e55ac6243e".to_owned(),
-                app_secret: "7265f2a4-ebbb-44bf-88b9-b03e67dfdc21".to_owned(),
+                app_secret: "7265f2a4-ebbb-44bf-88b9-b03e67dfdc21".to_owned().into(),
             },
             auth_endpoint: VIVO_AUTH_URL.to_owned(),
             send_endpoint: format!("{VIVO_API_BASE_URL}/message/send"),

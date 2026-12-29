@@ -70,14 +70,12 @@ pub async fn authenticate_notify_request(
     {
         verify_principal_service_kind(principal, origin_id, request_id)?;
         let destination_id = verify_destination_id(req, auth, origin_id, request_id)?;
-        if let Some(expected_endpoint) = principal.service_endpoint.as_deref() {
+        if let Some(expected_endpoint) = principal.service_endpoint.as_ref() {
             let target_uri = helpers::target_uri(req)?;
-            if !target_uri.starts_with(expected_endpoint) {
+            if !expected_endpoint.matches(&target_uri) {
                 tracing::warn!(
                     request_id,
                     origin_id = %origin_id,
-                    expected_service_endpoint = %expected_endpoint,
-                    target_uri = %target_uri,
                     "rejecting /notify request that does not match configured service endpoint"
                 );
                 return Err(AuthFailure {
@@ -92,8 +90,7 @@ pub async fn authenticate_notify_request(
         verify_mtls_profile(req, auth, principal, origin_id, request_id)?;
         verify_nonce_freshness(&signed, nonce_store, origin_id, request_id).await?;
 
-        let allow_plaintext =
-            principal.allow_plaintext_metadata && principal_is_plaintext_eligible(principal);
+        let allow_plaintext = allows_plaintext(principal);
         return Ok(AuthenticatedNotifyCaller {
             origin_id: Some(origin_id.clone()),
             destination_id,
@@ -127,7 +124,7 @@ pub async fn authenticate_registration_handoff_request(
     Ok(caller)
 }
 
-fn principal_is_plaintext_eligible(principal: &NotifyServicePrincipalConfig) -> bool {
+pub(crate) fn allows_plaintext(principal: &NotifyServicePrincipalConfig) -> bool {
     let Some(kind) = principal
         .service_kind
         .as_deref()
@@ -136,5 +133,5 @@ fn principal_is_plaintext_eligible(principal: &NotifyServicePrincipalConfig) -> 
     else {
         return false;
     };
-    crate::config::is_plaintext_eligible_service_kind(kind)
+    principal.allow_plaintext_metadata && crate::config::is_plaintext_eligible_service_kind(kind)
 }

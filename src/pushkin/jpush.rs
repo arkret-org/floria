@@ -95,13 +95,14 @@ impl JpushPushkin {
         let master_secret = app
             .get_string("master_secret")?
             .context("JPush config requires master_secret")?;
+        let master_secret = zeroize::Zeroizing::new(master_secret);
         let platforms = parse_platforms(app.get_string_list("platforms")?)?;
         let authorization = basic_authorization(&app_key, &master_secret)?;
         let matcher = AppMatcher::new(name)?;
         let gate = ConcurrencyGate::new(inflight_limit(app)?);
         let transport = OemTransport::new(
             &JPUSH_METRICS,
-            build_reqwest_client(config, "floria")?,
+            build_reqwest_client(config)?,
             max_connections(app)?,
         );
         let third_party_channel = app

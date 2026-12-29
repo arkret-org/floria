@@ -54,26 +54,24 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             Router::with_path("_arkret/edge/push/registrations/apply")
                 .post(registration_handoff::apply),
         )
-        .push(
-            Router::with_path("_floria/integration/describe")
-                .get(integration_describe::integration_describe),
-        )
         .push(Router::with_path("_arkret/describe").get(server_describe::describe))
         .push(
             Router::with_path("_arkret/open/services/{service_id}/resolution")
                 .get(service_resolution::publish),
         )
-        // Operator status lookup.
         .push(
-            Router::with_path("_floria/admin/push/status/{idempotency_key}")
+            Router::with_path("_floria")
                 .hoop(internal::require_internal_auth)
-                .get(internal::push_status),
-        )
-        // Operator dead-letter ring snapshot.
-        .push(
-            Router::with_path("_floria/admin/push/dead-letters")
-                .hoop(internal::require_internal_auth)
-                .get(internal::push_dead_letters),
+                .push(
+                    Router::with_path("integration/describe")
+                        .get(integration_describe::integration_describe),
+                )
+                .push(
+                    Router::with_path("admin/push/status/{idempotency_key}")
+                        .get(internal::push_status),
+                )
+                .push(Router::with_path("admin/push/dead-letters").get(internal::push_dead_letters))
+                .push(Router::with_path("admin/hardening").get(health::hardening)),
         )
         .push(Router::with_path("health").get(health::health))
         .push(Router::with_path("ready").get(health::ready))

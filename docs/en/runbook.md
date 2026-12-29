@@ -125,3 +125,25 @@ the Chinese summary of this decision and the rationale.
 There is no local media-token signing module in floria. If you see floria
 attempting to mint a token locally, or `/_arkret/describe` advertising an
 RTC/media token self-issue feature, that is a bug.
+
+## Delivery worker recovery
+
+Check `floria_worker_slots` by role for a gap between configured and running
+workers. Unexpected exits increment `floria_worker_exits_total`. The gateway
+reports degraded readiness during restart backoff and drains the service on
+five consecutive short-lived failures of one slot. A replacement waits for
+the database lease before it can reclaim an unfinished attempt.
+
+The authenticated dead-letter endpoint accepts `state=corrupt` and a limit
+of 1–1000. It returns metadata only. Check `floria_quarantined_jobs`,
+`floria_quarantined_payload_bytes` and `floria_quarantined_oldest_seconds`
+for the configured gateway. Replicas report the same database totals.
+Unreadable jobs are never dispatched and become eligible for cleanup after
+24 hours in quarantine. Receipts are retained for at least 24 hours and
+until all associated jobs are removed.
+
+Use `floria_notify_requests_total` for incoming request volume and
+`floria_notify_devices_selected_total` by pushkin for devices selected before
+admission. Sum the latter across pushkins for the device total. Use
+`floria_notify_delivery_outcome_by_provider_total` for worker results.
+The gateway no longer emits per-device app IDs as labels.

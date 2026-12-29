@@ -13,7 +13,7 @@ fn store() -> RegistrationHandoffStore {
         gateway_id: source("did:web:gateway.example"),
         verification_method: DidUrl::new("did:web:gateway.example#receipt").unwrap(),
         signing_key: Arc::new(ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])),
-        encryption_master_key: [11_u8; 32],
+        encryption_master_key: [11_u8; 32].into(),
     }
 }
 
@@ -108,11 +108,13 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
     let postgres_url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
         .expect("FLORIA_HANDOFF_TEST_DATABASE_URL is required for this PostgreSQL test");
     let gateway = source("did:web:gateway.example");
-    let mut config = RegistrationHandoffConfig::default();
-    config.postgres_url = Some(postgres_url);
-    config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-    config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-    config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
+    let config = RegistrationHandoffConfig {
+        postgres_url: Some(postgres_url),
+        encryption_key_hex: Some(hex::encode([11_u8; 32])),
+        receipt_signing_key_seed_hex: Some(hex::encode([7_u8; 32])),
+        receipt_verification_method: Some("did:web:gateway.example#receipt".to_owned()),
+        ..Default::default()
+    };
     let store = RegistrationHandoffStore::from_config(&config, gateway.clone())
         .await
         .unwrap()
@@ -156,6 +158,17 @@ async fn postgres_handoff_is_exactly_replayable_and_terminal() {
             .as_str(),
         "provider-secret"
     );
+
+    // A reader must not wait behind another session's row lock on an active route.
+    store.pool.acquire().await.unwrap().with_client(async |client|{
+        let tx=client.transaction().await?;
+        tx.query_one(&format!("SELECT state FROM {} WHERE source_station_id=$1 AND push_registration_handle=$2 FOR UPDATE",store.table.as_sql()),&[&source.as_str(),&handle]).await?;
+        let route=tokio::time::timeout(std::time::Duration::from_secs(3),
+            store.resolve(&source,request.push_target_id(),request.push_registration_handle(),"https://gateway.example/")).await??;
+        assert!(route.is_some());
+        tx.rollback().await?;
+        Ok(())
+    }).await.unwrap();
 
     let conflicting: PushRegistrationHandoffRequestBody =
         serde_json::from_value(serde_json::json!({
@@ -277,11 +290,13 @@ async fn postgres_handoff_supersede_and_tenant_isolation() {
     let postgres_url = std::env::var("FLORIA_HANDOFF_TEST_DATABASE_URL")
         .expect("FLORIA_HANDOFF_TEST_DATABASE_URL is required for this PostgreSQL test");
     let gateway = source("did:web:gateway.example");
-    let mut config = RegistrationHandoffConfig::default();
-    config.postgres_url = Some(postgres_url);
-    config.encryption_key_hex = Some(hex::encode([11_u8; 32]));
-    config.receipt_signing_key_seed_hex = Some(hex::encode([7_u8; 32]));
-    config.receipt_verification_method = Some("did:web:gateway.example#receipt".to_owned());
+    let config = RegistrationHandoffConfig {
+        postgres_url: Some(postgres_url),
+        encryption_key_hex: Some(hex::encode([11_u8; 32])),
+        receipt_signing_key_seed_hex: Some(hex::encode([7_u8; 32])),
+        receipt_verification_method: Some("did:web:gateway.example#receipt".to_owned()),
+        ..Default::default()
+    };
     let store = RegistrationHandoffStore::from_config(&config, gateway.clone())
         .await
         .unwrap()

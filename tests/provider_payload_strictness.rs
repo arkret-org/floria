@@ -367,17 +367,21 @@ async fn blind_profile_service() -> salvo::Service {
     // plaintext-eligible kind list. allow_plaintext_metadata must
     // resolve to false at the auth layer regardless of how the operator
     // flipped the flag.
-    let mut auth = NotifyAuthConfig::default();
-    auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.service_kind = Some("push_gateway".to_owned());
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
-            .verifying_key()
-            .as_bytes(),
-    ));
-    principal.allow_plaintext_metadata = true; // operator flipped it on
+    let mut auth = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        ..Default::default()
+    };
+    let principal = NotifyServicePrincipalConfig {
+        service_kind: Some("push_gateway".to_owned()),
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+                .verifying_key()
+                .as_bytes(),
+        )),
+        allow_plaintext_metadata: true,
+        ..Default::default()
+    }; // operator flipped it on
     auth.service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
 
@@ -413,17 +417,21 @@ async fn visible_profile_service_for_device(opt_in: bool) -> salvo::Service {
     // a plaintext-eligible service_kind (`station`) AND
     // allow_plaintext_metadata is set, so the visible-notification
     // profile is in effect.
-    let mut auth = NotifyAuthConfig::default();
-    auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.service_kind = Some("station".to_owned());
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
-            .verifying_key()
-            .as_bytes(),
-    ));
-    principal.allow_plaintext_metadata = true;
+    let mut auth = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        ..Default::default()
+    };
+    let principal = NotifyServicePrincipalConfig {
+        service_kind: Some("station".to_owned()),
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+                .verifying_key()
+                .as_bytes(),
+        )),
+        allow_plaintext_metadata: true,
+        ..Default::default()
+    };
     auth.service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
 
@@ -639,6 +647,7 @@ async fn notify_blind_profile_accepts_pure_blind_payload() {
     let body = blind_payload(serde_json::Map::new());
 
     let response = authenticated_notify_request("http://127.0.0.1/_arkret/edge/push/notify")
+        .idempotency_key("blind-acceptance")
         .json(&body)
         .send(&service)
         .await;

@@ -178,7 +178,7 @@ async fn sample(db: &Client, queue: &Arc<RetryQueue>, size: u32) -> Result<()> {
         let start = Instant::now();
         let capacity = queue.config.dead_letter_capacity as i64;
         let maintained = queue
-            .run(async move |pg| pg.maintain(capacity).await)
+            .run(async move |pg| pg.maintain(capacity).await.map(|batch| batch.usage))
             .await?;
         samples[2][i] = start.elapsed().as_micros();
         anyhow::ensure!(depth == expected.0 && counters == expected && maintained == expected);
@@ -309,7 +309,7 @@ async fn exercise(
             let sampling = Instant::now();
             let capacity = queue.config.dead_letter_capacity as i64;
             let (depth, _) = queue
-                .run(async move |pg| pg.maintain(capacity).await)
+                .run(async move |pg| pg.maintain(capacity).await.map(|batch| batch.usage))
                 .await?;
             let sample_us = sampling.elapsed().as_micros();
             anyhow::ensure!(depth <= pending);

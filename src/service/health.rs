@@ -8,9 +8,22 @@ use crate::AppState;
 
 #[handler]
 pub(super) async fn health(depot: &mut Depot, res: &mut Response) {
-    // T8.3 — surface a non-sensitive production hardening checklist
-    // snapshot. Older clients that only check the HTTP status code
-    // still see 200 OK; the JSON body is additive.
+    let ok = depot.get_typed::<Arc<AppState>>().is_ok_and(|state| {
+        state
+            .notify_retry_queue
+            .as_ref()
+            .is_none_or(|q| q.workers_healthy())
+    });
+    res.status_code(if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    });
+    res.render(Json(json!({"ok":ok,"service":"floria"})));
+}
+
+#[handler]
+pub(super) async fn hardening(depot: &mut Depot, res: &mut Response) {
     let hardening = match depot.get_typed::<Arc<AppState>>() {
         Ok(state) => floria_hardening_status(state.as_ref()),
         Err(_) => default_hardening_status(),
@@ -23,11 +36,11 @@ pub(super) async fn health(depot: &mut Depot, res: &mut Response) {
     })));
 }
 
-/// Report the effective admin authentication mode from the notify configuration.
+/// Report the effective admin authentication mode from the internal authentication configuration.
 fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     let auth = &state.notify_auth;
     let production_mode = auth.production_mode;
-    let admin_auth_mode = if !auth.enabled() {
+    let admin_auth_mode = if !state.internal_auth.enabled() {
         "closed"
     } else if production_mode {
         "production"
@@ -39,7 +52,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
 
     let mut warnings: Vec<String> = Vec::new();
     let mut score = 0u32;
-    let max: u32 = 9;
+    let max = CHECKS;
 
     if production_mode {
         score += 1;
@@ -47,7 +60,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
         warnings.push("development_mode_disabled".to_owned());
     }
     // TLS / CSP / CORS are reverse-proxy concerns for floria; we can't
-    // probe them from in-process. We surface them as `null` -> false
+    // probe them from in-process. Unverified fields stay false
     // so the checklist's intent is visible.
     warnings.push("tls_enabled_requires_proxy_check".to_owned());
     warnings.push("csp_header_requires_proxy_check".to_owned());
@@ -64,7 +77,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     } else {
         warnings.push("rate_limit_enabled".to_owned());
     }
-    warnings.push("secret_manager_in_use".to_owned());
+    warnings.push("secret_manager_requires_deployment_check".to_owned());
     // provider_credential_rotation: floria handles APNs / FCM /
     // VAPID creds via the pushkin registry — rotation is operationally
     // manual today.
@@ -74,7 +87,7 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
         "development_mode": !production_mode,
         "tls_enabled": false,
         "csp_header_configured": false,
-        "cors_strict": true,
+        "cors_strict": false,
         "secret_manager_in_use": secret_manager_in_use,
         "log_redaction_enabled": log_redaction_enabled,
         "admin_auth_mode": admin_auth_mode,
@@ -86,19 +99,21 @@ fn floria_hardening_status(state: &AppState) -> serde_json::Value {
     })
 }
 
+const CHECKS: u32 = 4;
+
 fn default_hardening_status() -> serde_json::Value {
     json!({
         "development_mode": true,
         "tls_enabled": false,
         "csp_header_configured": false,
-        "cors_strict": true,
+        "cors_strict": false,
         "secret_manager_in_use": false,
         "log_redaction_enabled": false,
         "admin_auth_mode": "unknown",
         "rate_limit_enabled": false,
         "provider_credential_rotation": "none",
         "checklist_score": 0,
-        "checklist_max": 9,
+        "checklist_max": CHECKS,
         "warnings": ["state_not_injected"],
     })
 }
@@ -110,7 +125,7 @@ pub(super) async fn ready(depot: &mut Depot, res: &mut Response) {
         res.render(Text::Plain("application state missing"));
         return;
     };
-    run_readiness(Arc::clone(state), res, ready_response, |res| {
+    run_readiness(Arc::clone(state), res, false, |res| {
         res.render(Text::Plain("not ready"))
     })
     .await;
@@ -151,7 +166,7 @@ pub(super) async fn readyz(depot: &mut Depot, res: &mut Response) {
         })));
         return;
     };
-    run_readiness(Arc::clone(state), res, readyz_response, |res| {
+    run_readiness(Arc::clone(state), res, true, |res| {
         res.render(Json(
             json!({"ok":false,"service":"floria","error":"dependency check failed"}),
         ));
@@ -159,7 +174,7 @@ pub(super) async fn readyz(depot: &mut Depot, res: &mut Response) {
     .await;
 }
 
-fn readyz_response(state: &AppState, res: &mut Response, pg: Result<(), String>) {
+async fn readyz_response(state: &AppState, res: &mut Response, pg: Result<(), String>) {
     let provider_names = state.registry.provider_names();
     let provider_registry_ok = !provider_names.is_empty();
     let mut dependency_checks = Vec::new();
@@ -169,7 +184,7 @@ fn readyz_response(state: &AppState, res: &mut Response, pg: Result<(), String>)
         Some(nonce_store) => dependency_check(
             "notify_auth.nonce_store",
             nonce_store.backend_name(),
-            nonce_store.ready(),
+            nonce_store.ready().await,
         ),
         None => disabled_dependency_check("notify_auth.nonce_store"),
     };
@@ -180,7 +195,7 @@ fn readyz_response(state: &AppState, res: &mut Response, pg: Result<(), String>)
         Some(rate_limiter) => dependency_check(
             "notify_rate_limits",
             rate_limiter.backend_name(),
-            rate_limiter.ready(),
+            rate_limiter.ready().await,
         ),
         None => disabled_dependency_check("notify_rate_limits"),
     };
@@ -319,7 +334,7 @@ fn dependency_check(
 async fn run_readiness(
     state: Arc<AppState>,
     response: &mut Response,
-    check: fn(&AppState, &mut Response, Result<(), String>),
+    detailed: bool,
     unavailable: fn(&mut Response),
 ) {
     let operation = async move {
@@ -327,18 +342,47 @@ async fn run_readiness(
             Some(queue) => queue.ready().await,
             None => Ok(()),
         };
-        tokio::task::spawn_blocking(move || {
-            let mut response = Response::new();
-            check(&state, &mut response, pg);
-            response
-        })
-        .await
+        let mut response = Response::new();
+        if detailed {
+            readyz_response(&state, &mut response, pg).await;
+        } else {
+            ready_response(&state, &mut response, pg);
+        }
+        response
     };
     match tokio::time::timeout(std::time::Duration::from_secs(5), operation).await {
-        Ok(Ok(result)) => *response = result,
+        Ok(result) => *response = result,
         _ => {
             response.status_code(StatusCode::SERVICE_UNAVAILABLE);
             unavailable(response);
+        }
+    }
+}
+
+#[test]
+fn hardening_only_scores_local_checks() {
+    let missing = default_hardening_status();
+    assert_eq!(missing["checklist_score"], 0);
+    assert_eq!(missing["cors_strict"], false);
+    for production in [false, true] {
+        for limited in [false, true] {
+            let mut state = AppState::new(Arc::new(crate::pushkin::PushkinRegistry::new(
+                Default::default(),
+            )));
+            state.notify_auth.production_mode = production;
+            state.internal_auth.bearer_tokens.push("test".into());
+            if limited {
+                state.notify_rate_limiter = Some(Arc::new(
+                    crate::rate_limit::NotifyRateLimiter::new(Default::default()),
+                ));
+            }
+            let status = floria_hardening_status(&state);
+            assert_eq!(
+                status["checklist_score"],
+                1 + 2 * u32::from(production) + u32::from(limited)
+            );
+            assert_eq!(status["checklist_max"], missing["checklist_max"]);
+            assert_eq!(status["cors_strict"], false);
         }
     }
 }

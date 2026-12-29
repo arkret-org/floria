@@ -169,8 +169,10 @@ async fn describe_fails_closed_when_gateway_service_did_is_missing() {
 
 #[tokio::test]
 async fn describe_fails_closed_when_gateway_service_did_is_invalid() {
-    let mut auth = NotifyAuthConfig::default();
-    auth.gateway_service_did = Some("not-a-did".to_owned());
+    let auth = NotifyAuthConfig {
+        gateway_service_did: Some("not-a-did".to_owned()),
+        ..Default::default()
+    };
     let service = test_service_with_auth(vec![], auth);
     let mut response = TestClient::get("http://127.0.0.1/_arkret/describe")
         .send(&service)
@@ -295,11 +297,13 @@ async fn gateway_describe_lives_at_root_meta_position() {
 
 #[tokio::test]
 async fn integration_describe_lists_operational_surfaces() {
-    let service = test_service(vec![]);
+    let service = super::internal::test_service_with_internal_auth();
 
-    let mut response = TestClient::get("http://127.0.0.1/_floria/integration/describe")
-        .send(&service)
-        .await;
+    let mut response = super::internal::internal_auth(TestClient::get(
+        "http://127.0.0.1/_floria/integration/describe",
+    ))
+    .send(&service)
+    .await;
 
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body = response.take_json::<Value>().await.unwrap();
@@ -528,16 +532,14 @@ async fn readyz_endpoint_fails_when_registry_is_empty() {
     assert_eq!(body["checks"]["provider_registry"]["count"], json!(0));
 }
 
-/// T8.3 — `/health` MUST return a JSON body with a `hardening` block
-/// (production deployment checklist snapshot) so the codmin
-/// `/hardening` dashboard can aggregate it.
 #[tokio::test]
-async fn health_exposes_hardening_status() {
-    let service = test_service(vec![]);
+async fn admin_exposes_hardening_status() {
+    let service = super::internal::test_service_with_internal_auth();
 
-    let mut response = TestClient::get("http://127.0.0.1/health")
-        .send(&service)
-        .await;
+    let mut response =
+        super::internal::internal_auth(TestClient::get("http://127.0.0.1/_floria/admin/hardening"))
+            .send(&service)
+            .await;
 
     assert_eq!(response.status_code.unwrap(), StatusCode::OK);
     let body: Value = response.take_json().await.unwrap();
@@ -545,7 +547,8 @@ async fn health_exposes_hardening_status() {
     assert_eq!(body["ok"], true);
     let hardening = &body["hardening"];
     assert!(hardening.is_object(), "hardening block must be present");
-    assert!(hardening["checklist_max"].as_u64().unwrap() >= 8);
+    assert_eq!(hardening["checklist_max"], 4);
+    assert_eq!(hardening["cors_strict"], false);
     let admin_auth_mode = hardening["admin_auth_mode"].as_str().unwrap();
     assert!(
         admin_auth_mode == "closed"
@@ -600,9 +603,11 @@ async fn describe_emits_configured_trust_domain_and_rate_limit_entries() {
     state.gateway_service_resolution = Some(Arc::new(resolution));
     state.trust_domain =
         Some(arkret_wire::TrustDomainId::new("ak:trust_domain:acme.example").unwrap());
-    let mut rl_config = crate::config::NotifyRateLimitConfig::default();
-    rl_config.window_seconds = 30;
-    rl_config.per_origin_service = Some(100);
+    let rl_config = crate::config::NotifyRateLimitConfig {
+        window_seconds: 30,
+        per_origin_service: Some(100),
+        ..Default::default()
+    };
     state.notify_rate_limiter = Some(Arc::new(crate::rate_limit::NotifyRateLimiter::new(
         rl_config,
     )));

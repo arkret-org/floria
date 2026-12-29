@@ -443,9 +443,11 @@ fn production_mode_requires_complete_gateway_resolution() {
     config.http.public_base_url = "https://push.example.com/".to_owned();
     config.http.trust_domain = Some("ak:trust_domain:example.com".to_owned());
     config.http.notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some("11".repeat(32));
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some("11".repeat(32)),
+        ..Default::default()
+    };
     config
         .http
         .notify_auth

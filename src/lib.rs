@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod test_fixtures;
 
+mod aead_envelope;
 pub mod audit;
 pub mod auth;
 pub mod config;

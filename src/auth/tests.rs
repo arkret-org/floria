@@ -48,11 +48,15 @@ fn test_service_with_principal(
         Arc::new(NoopPushkin) as Arc<dyn Pushkin>,
     )]));
     let mut state = AppState::new(Arc::new(registry));
-    let mut notify_auth = NotifyAuthConfig::default();
-    notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    notify_auth.replay_window_seconds = 300;
-    notify_auth.service_principals =
-        HashMap::from([("ak:did_core:web:sync.example.com".to_owned(), principal)]);
+    let notify_auth = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        replay_window_seconds: 300,
+        service_principals: HashMap::from([(
+            "ak:did_core:web:sync.example.com".to_owned(),
+            principal,
+        )]),
+        ..Default::default()
+    };
     state.notify_auth = notify_auth;
     state.notify_retry_queue = Some(Arc::new(crate::retry_queue::RetryQueue::memory(
         Default::default(),
@@ -121,9 +125,11 @@ fn sign_request(
 async fn http_message_signature_authenticates_notify_request() {
     let seed_hex = "0101010101010101010101010101010101010101010101010101010101010101";
     let public_key_hex = signature_public_key_hex(seed_hex).unwrap();
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(public_key_hex);
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(public_key_hex),
+        ..Default::default()
+    };
     let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
@@ -173,11 +179,13 @@ async fn http_message_signature_authenticates_notify_request() {
 async fn mtls_profile_authenticates_notify_request() {
     let seed_hex = "0202020202020202020202020202020202020202020202020202020202020202";
     let public_key_hex = signature_public_key_hex(seed_hex).unwrap();
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(public_key_hex);
-    principal.require_mtls = true;
-    principal.mtls_cert_fingerprints = vec!["aa:bb:cc".to_owned()];
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(public_key_hex),
+        require_mtls: true,
+        mtls_cert_fingerprints: vec!["aa:bb:cc".to_owned()],
+        ..Default::default()
+    };
     let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
@@ -229,10 +237,12 @@ async fn mtls_profile_authenticates_notify_request() {
 async fn mtls_profile_rejects_missing_verified_client_certificate() {
     let seed_hex = "0303030303030303030303030303030303030303030303030303030303030303";
     let public_key_hex = signature_public_key_hex(seed_hex).unwrap();
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(public_key_hex);
-    principal.require_mtls = true;
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(public_key_hex),
+        require_mtls: true,
+        ..Default::default()
+    };
     let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
@@ -295,9 +305,11 @@ fn redacts_proxy_credentials() {
 async fn rejects_tampered_body() {
     let seed_hex = "0404040404040404040404040404040404040404040404040404040404040404";
     let public_key_hex = signature_public_key_hex(seed_hex).unwrap();
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(public_key_hex);
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(public_key_hex),
+        ..Default::default()
+    };
     let (service, registration_id) = test_service_with_principal(principal);
     let body = json!({
             "route_tokens": {
@@ -355,9 +367,11 @@ async fn rejects_tampered_body() {
 async fn rejects_signature_missing_required_components() {
     let seed_hex = "0505050505050505050505050505050505050505050505050505050505050505";
     let public_key_hex = signature_public_key_hex(seed_hex).unwrap();
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(public_key_hex);
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(public_key_hex),
+        ..Default::default()
+    };
     let (service, _registration_id) = test_service_with_principal(principal);
     let body = json!({"operation": "ak.edge.push.command.notify.v1"});
     let body_bytes = serde_json::to_vec(&body).unwrap();

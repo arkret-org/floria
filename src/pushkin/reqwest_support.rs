@@ -23,31 +23,102 @@ pub(super) struct ExpiringTokenCache {
 }
 
 struct CachedAccessToken {
-    token: String,
+    token: zeroize::Zeroizing<String>,
     expires_at: Instant,
 }
 
 impl ExpiringTokenCache {
     /// Serialize cache misses. A cancelled refresh releases the permit for the next caller.
-    pub async fn begin_refresh(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.refresh.lock().await
+    pub async fn get_or_refresh(
+        &self,
+        refresh: impl Future<Output = Result<String, DispatchError>> + Send,
+    ) -> Result<String, DispatchError> {
+        if let Some(token) = self.valid_token().await {
+            return Ok(token);
+        }
+        let _guard = self.refresh.lock().await;
+        if let Some(token) = self.valid_token().await {
+            return Ok(token);
+        }
+        refresh.await
     }
 
-    pub async fn valid_token(&self) -> Option<String> {
+    async fn valid_token(&self) -> Option<String> {
         self.cache
             .lock()
             .await
             .as_ref()
             .filter(|token| token.expires_at > Instant::now() + TOKEN_REFRESH_SKEW)
-            .map(|token| token.token.clone())
+            .map(|token| token.token.as_str().to_owned())
     }
 
     pub async fn store(&self, token: String, expires_at: Instant) {
-        *self.cache.lock().await = Some(CachedAccessToken { token, expires_at });
+        *self.cache.lock().await = Some(CachedAccessToken {
+            token: token.into(),
+            expires_at,
+        });
     }
 
-    pub async fn invalidate(&self) {
-        *self.cache.lock().await = None;
+    pub async fn invalidate_if_matches(&self, failed: &str) {
+        let mut cache = self.cache.lock().await;
+        if cache
+            .as_ref()
+            .is_some_and(|entry| entry.token.as_str() == failed)
+        {
+            *cache = None;
+        }
+    }
+
+    pub async fn check_authorization(
+        &self,
+        token: &str,
+        status: reqwest::StatusCode,
+        retry_after: Option<Duration>,
+    ) -> Result<(), DispatchError> {
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            self.invalidate_if_matches(token).await;
+            return Err(DispatchError::temporary(
+                "provider rejected access token",
+                retry_after,
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn exchange(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<String, DispatchError> {
+        let response = request
+            .send()
+            .await
+            .map_err(|_| DispatchError::temporary("token endpoint unavailable", None))?;
+        self.read_token(response).await
+    }
+
+    async fn read_token(&self, response: reqwest::Response) -> Result<String, DispatchError> {
+        let status = response.status();
+        if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+            return Err(DispatchError::temporary(
+                "temporary token endpoint failure",
+                parse_retry_after(response.headers()),
+            ));
+        }
+        if !status.is_success() {
+            return Err(DispatchError::remote("token endpoint rejected request"));
+        }
+        let token: AccessTokenResponse = response.json().await.map_err(|err| {
+            if err.is_timeout() || err.is_body() {
+                DispatchError::temporary("token response interrupted", None)
+            } else {
+                DispatchError::remote("invalid token response")
+            }
+        })?;
+        let expiry = Instant::now()
+            .checked_add(Duration::from_secs(token.expires_in))
+            .ok_or_else(|| DispatchError::remote("provider token expiry out of range"))?;
+        self.store(token.access_token.clone(), expiry).await;
+        Ok(token.access_token)
     }
 }
 
@@ -63,23 +134,41 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// stalls mid-response.
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn build_reqwest_client(config: &Config, user_agent: &str) -> Result<Client> {
+pub(super) fn build_reqwest_client(config: &Config) -> Result<Client> {
+    build_http_client(config.outbound_proxy(), None)
+}
+
+pub(super) fn build_http_client(
+    proxy: Option<&str>,
+    identity_path: Option<&std::path::Path>,
+) -> Result<Client> {
     // reqwest runs with `rustls-no-provider`; without this the builder panics.
     crate::ensure_rustls_crypto_provider();
     let mut builder = Client::builder()
         .https_only(true)
-        .user_agent(user_agent)
+        .user_agent("floria")
+        .http2_adaptive_window(true)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
         .dns_resolver(crate::egress::dns_resolver())
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = config.outbound_proxy() {
+    if let Some(proxy) = proxy {
         builder =
             builder.proxy(Proxy::all(proxy).with_context(|| {
                 format!("invalid proxy URL `{}`", redact_url_credentials(proxy))
             })?);
     }
-    builder.build().context("failed to build HTTP client")
+    if let Some(path) = identity_path {
+        let pem = zeroize::Zeroizing::new(
+            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?,
+        );
+        builder = builder
+            .identity(reqwest::Identity::from_pem(&pem).context("invalid PEM certificate bundle")?);
+    }
+    arkret_egress_reqwest::apply_explicit_tls_roots(builder)
+        .map_err(anyhow::Error::msg)?
+        .build()
+        .context("failed to build HTTP client")
 }
 
 pub(super) fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
@@ -100,74 +189,39 @@ pub(super) fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
 
 pub(super) struct ClientCredentialsGrant {
     client_id: String,
-    client_secret: String,
+    client_secret: zeroize::Zeroizing<String>,
     token_url: String,
-    cache: ExpiringTokenCache,
+    pub(super) cache: ExpiringTokenCache,
 }
 
 impl ClientCredentialsGrant {
     pub fn new(client_id: String, client_secret: String, token_url: String) -> Self {
         Self {
             client_id,
-            client_secret,
+            client_secret: client_secret.into(),
             token_url,
             cache: ExpiringTokenCache::default(),
         }
     }
 
     pub async fn access_token(&self, client: &Client) -> Result<String, DispatchError> {
-        if let Some(token) = self.cache.valid_token().await {
-            return Ok(token);
-        }
-        let _refresh = self.cache.begin_refresh().await;
-        if let Some(token) = self.cache.valid_token().await {
-            return Ok(token);
-        }
-
-        let token_url =
-            crate::egress::validate_http_url_for_egress(&self.token_url, "push token endpoint")
+        self.cache
+            .get_or_refresh(async {
+                let token_url = crate::egress::validate_http_url_for_egress(
+                    &self.token_url,
+                    "push token endpoint",
+                )
                 .map_err(DispatchError::remote)?;
 
-        let token: AccessTokenResponse = client
-            .post(token_url)
-            .form(&[
-                ("grant_type", "client_credentials"),
-                ("client_id", self.client_id.as_str()),
-                ("client_secret", self.client_secret.as_str()),
-            ])
-            .send()
+                self.cache
+                    .exchange(client.post(token_url).form(&[
+                        ("grant_type", "client_credentials"),
+                        ("client_id", self.client_id.as_str()),
+                        ("client_secret", self.client_secret.as_str()),
+                    ]))
+                    .await
+            })
             .await
-            .map_err(|error| {
-                DispatchError::temporary(
-                    format!(
-                        "failed to fetch access token from {}: {error}",
-                        redact_url_credentials(&self.token_url)
-                    ),
-                    None,
-                )
-            })?
-            .error_for_status()
-            .map_err(|error| {
-                DispatchError::remote(format!(
-                    "token endpoint rejected request to {}: {error}",
-                    redact_url_credentials(&self.token_url)
-                ))
-            })?
-            .json()
-            .await
-            .map_err(|error| {
-                DispatchError::remote(format!("failed to parse access token response: {error}"))
-            })?;
-
-        self.cache
-            .store(
-                token.access_token.clone(),
-                Instant::now()
-                    .checked_add(Duration::from_secs(token.expires_in))
-                    .ok_or_else(|| DispatchError::remote("provider token expiry out of range"))?,
-            )
-            .await;
-        Ok(token.access_token)
     }
 }
 
@@ -224,7 +278,9 @@ mod tests {
             .await;
         assert_eq!(cache.valid_token().await.as_deref(), Some("fresh"));
 
-        cache.invalidate().await;
+        cache.invalidate_if_matches("older").await;
+        assert_eq!(cache.valid_token().await.as_deref(), Some("fresh"));
+        cache.invalidate_if_matches("fresh").await;
         assert_eq!(cache.valid_token().await, None);
 
         cache
@@ -234,5 +290,54 @@ mod tests {
             )
             .await;
         assert_eq!(cache.valid_token().await, None);
+    }
+
+    #[tokio::test]
+    async fn oauth_throttling_and_expired_credentials_are_retryable() {
+        let cache = ExpiringTokenCache::default();
+        let reply = |status, body: &str| {
+            http::Response::builder()
+                .status(status)
+                .header("retry-after", "3")
+                .body(body.to_owned())
+                .unwrap()
+                .into()
+        };
+        for status in [429, 503] {
+            let err = cache.read_token(reply(status, "")).await.unwrap_err();
+            assert!(err.is_temporary());
+            assert_eq!(err.retry_after(), Some(Duration::from_secs(3)));
+        }
+        assert!(
+            !cache
+                .read_token(reply(400, ""))
+                .await
+                .unwrap_err()
+                .is_temporary()
+        );
+        let refreshes = std::sync::atomic::AtomicU32::new(0);
+        for token in ["old", "new"] {
+            let body = serde_json::json!({"access_token":token,"expires_in":3600}).to_string();
+            let refresh = || {
+                cache.get_or_refresh(async {
+                    refreshes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    tokio::task::yield_now().await;
+                    cache.read_token(reply(200, &body)).await
+                })
+            };
+            let (a, b) = tokio::join!(refresh(), refresh());
+            assert_eq!(a.unwrap(), token);
+            assert_eq!(b.unwrap(), token);
+            assert_eq!(cache.valid_token().await.as_deref(), Some(token));
+            assert!(
+                cache
+                    .check_authorization(token, reqwest::StatusCode::UNAUTHORIZED, None)
+                    .await
+                    .unwrap_err()
+                    .is_temporary()
+            );
+            assert!(cache.valid_token().await.is_none());
+        }
+        assert_eq!(refreshes.into_inner(), 2);
     }
 }

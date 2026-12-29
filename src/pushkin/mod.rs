@@ -187,7 +187,10 @@ impl ConcurrencyGate {
     pub fn acquire(&self, pushkin_name: &str) -> Result<OwnedSemaphorePermit, DispatchError> {
         self.semaphore.clone().try_acquire_owned().map_err(|_| {
             INFLIGHT_LIMIT_DROP.with_label_values(&[pushkin_name]).inc();
-            DispatchError::remote(format!("too many in-flight requests for `{pushkin_name}`"))
+            DispatchError::temporary(
+                format!("too many in-flight requests for `{pushkin_name}`"),
+                Some(std::time::Duration::from_millis(250)),
+            )
         })
     }
 }
@@ -563,4 +566,18 @@ mod sanitize_tests {
             assert_eq!(notification_badge_count(&notification), expected);
         }
     }
+}
+
+#[test]
+fn concurrency_gate_saturation_is_retryable() {
+    let gate = ConcurrencyGate::new(1);
+    let held = gate.acquire("test").unwrap();
+    let error = gate.acquire("test").unwrap_err();
+    assert!(error.is_temporary());
+    assert_eq!(
+        error.retry_after(),
+        Some(std::time::Duration::from_millis(250))
+    );
+    drop(held);
+    assert!(gate.acquire("test").is_ok());
 }

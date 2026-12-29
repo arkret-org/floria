@@ -329,8 +329,10 @@ async fn notify_rejects_mismatched_destination_id() {
 
 #[tokio::test]
 async fn production_mode_rejects_anonymous_requests() {
-    let mut config = NotifyAuthConfig::default();
-    config.production_mode = true;
+    let config = NotifyAuthConfig {
+        production_mode: true,
+        ..Default::default()
+    };
     let service = test_service_with_auth(
         vec![(
             "com.example.app",
@@ -358,22 +360,30 @@ async fn production_mode_rejects_anonymous_requests() {
 #[tokio::test]
 async fn principal_plaintext_policy_requires_eligible_service_kind() {
     use crate::config::NotifyServicePrincipalConfig;
-    let mut config = NotifyAuthConfig::default();
-    config.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
-            .verifying_key()
-            .as_bytes(),
-    ));
-    principal.allow_plaintext_metadata = true;
+    let mut config = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        ..Default::default()
+    };
+    let mut principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+                .verifying_key()
+                .as_bytes(),
+        )),
+        allow_plaintext_metadata: true,
+        ..Default::default()
+    };
     // `push_gateway` is a delegated push service (so the request is accepted)
     // but is NOT plaintext-eligible (so plaintext metadata is rejected).
     principal.service_kind = Some("push_gateway".to_owned());
     config
         .service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);
+    assert_eq!(
+        super::super::server_describe::describe_plaintext_visibility(&config),
+        "blind-wakeup-only"
+    );
     let service = test_service_with_auth(
         vec![(
             "com.example.app",

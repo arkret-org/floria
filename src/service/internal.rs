@@ -226,6 +226,41 @@ pub(super) async fn push_dead_letters(req: &mut Request, depot: &mut Depot, res:
         );
         return;
     };
+    match req.query::<String>("state").as_deref() {
+        Some("corrupt") => {
+            match queue.quarantined(limit).await {
+                Ok(rows) => finish_json(
+                    res,
+                    StatusCode::OK,
+                    serde_json::json!({"backend":queue.backend_name(),"limit":limit,"count":rows.len(),"corrupt":rows}),
+                    started,
+                ),
+                Err(_) => finish_error(
+                    res,
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    arkret_wire::ReasonCode::SERVICE_UNAVAILABLE,
+                    "quarantine lookup failed",
+                    None,
+                    None,
+                    started,
+                ),
+            }
+            return;
+        }
+        None | Some("dead") => {}
+        _ => {
+            finish_error(
+                res,
+                StatusCode::BAD_REQUEST,
+                arkret_wire::error_codes::ErrorCode::SCHEMA_VIOLATION,
+                "state must be dead or corrupt",
+                None,
+                None,
+                started,
+            );
+            return;
+        }
+    }
     let Ok(envelopes) = queue.dead_letter_snapshot_async(limit).await else {
         finish_error(
             res,

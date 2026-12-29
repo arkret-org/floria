@@ -75,6 +75,7 @@ impl XiaomiPushkin {
         let app_secret = app
             .get_string("app_secret")?
             .context("Xiaomi Push config requires app_secret")?;
+        let app_secret = zeroize::Zeroizing::new(app_secret);
         let api_base_url = app
             .get_string("api_base_url")?
             .unwrap_or_else(|| XIAOMI_API_BASE_URL.to_owned())
@@ -90,7 +91,7 @@ impl XiaomiPushkin {
             gate: ConcurrencyGate::new(inflight_limit(app)?),
             transport: OemTransport::new(
                 &XIAOMI_METRICS,
-                build_reqwest_client(config, "floria")?,
+                build_reqwest_client(config)?,
                 max_connections(app)?,
             ),
             authorization: xiaomi_authorization(&app_secret)?,

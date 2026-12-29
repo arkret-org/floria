@@ -301,8 +301,68 @@ impl NotifyNonceStoreConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ServiceEndpoint(reqwest::Url);
+
+impl TryFrom<String> for ServiceEndpoint {
+    type Error = &'static str;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        let url = reqwest::Url::parse(&raw).map_err(|_| "invalid service_endpoint")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("service_endpoint requires an HTTP(S) origin and optional base path");
+        }
+        Ok(Self(url))
+    }
+}
+
+impl ServiceEndpoint {
+    pub(crate) fn matches(&self, target: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(target) else {
+            return false;
+        };
+        let base = self.0.path().trim_end_matches('/');
+        url.origin() == self.0.origin()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url
+                .path()
+                .strip_prefix(base)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+    }
+}
+
+#[test]
+fn service_endpoint_matches_only_same_origin_and_complete_path_segments() {
+    for path in ["", "/push", "/push/"] {
+        let endpoint = ServiceEndpoint::try_from(format!("https://push.example{path}")).unwrap();
+        assert!(endpoint.matches("https://PUSH.example:443/push/notify?x=1"));
+        assert!(endpoint.matches("https://push.example/push"));
+        for bad in [
+            "https://push.example.other/push",
+            "https://push.example:444/push",
+            "http://push.example/push",
+            "https://user@push.example/push",
+        ] {
+            assert!(!endpoint.matches(bad));
+        }
+        if !path.is_empty() {
+            assert!(!endpoint.matches("https://push.example/push-other"));
+            assert!(!endpoint.matches("https://push.example/push/../else"));
+        }
+    }
+    assert!(ServiceEndpoint::try_from("https://push.example/?q".to_owned()).is_err());
+}
+
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Deserialize)]
+#[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotifyServicePrincipalConfig {
     pub service_kind: Option<String>,
@@ -325,7 +385,7 @@ pub struct NotifyServicePrincipalConfig {
     /// a particular cert.
     #[serde(default, deserialize_with = "string_or_vec")]
     pub mtls_subject_alt_names: Vec<String>,
-    pub service_endpoint: Option<String>,
+    pub service_endpoint: Option<ServiceEndpoint>,
 }
 
 impl fmt::Debug for NotifyServicePrincipalConfig {
@@ -344,22 +404,6 @@ impl fmt::Debug for NotifyServicePrincipalConfig {
             .field("mtls_subject_alt_names", &self.mtls_subject_alt_names)
             .field("service_endpoint", &self.service_endpoint)
             .finish()
-    }
-}
-
-impl Default for NotifyServicePrincipalConfig {
-    fn default() -> Self {
-        Self {
-            service_kind: None,
-            allow_plaintext_metadata: false,
-            signature_verification_method: None,
-            signature_public_key_hex: None,
-            require_mtls: false,
-            mtls_cert_fingerprints: Vec::new(),
-            mtls_subject_dn: None,
-            mtls_subject_alt_names: Vec::new(),
-            service_endpoint: None,
-        }
     }
 }
 

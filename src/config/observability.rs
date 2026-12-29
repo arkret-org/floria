@@ -6,20 +6,11 @@ use serde::Deserialize;
 use super::normalize_listen_addr;
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Default, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LogConfig {
     pub access: AccessLogConfig,
     pub setup: LogSetupConfig,
-}
-
-impl Default for LogConfig {
-    fn default() -> Self {
-        Self {
-            access: AccessLogConfig::default(),
-            setup: LogSetupConfig::default(),
-        }
-    }
 }
 
 /// Tracing-subscriber setup. Drives the global subscriber installed at
@@ -78,37 +69,19 @@ pub enum TracingFormat {
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Default, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AccessLogConfig {
     pub x_forwarded_for: bool,
 }
 
-impl Default for AccessLogConfig {
-    fn default() -> Self {
-        Self {
-            x_forwarded_for: false,
-        }
-    }
-}
-
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Default, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsConfig {
     pub prometheus: PrometheusConfig,
     pub opentracing: OpentracingConfig,
     pub sentry: SentryConfig,
-}
-
-impl Default for MetricsConfig {
-    fn default() -> Self {
-        Self {
-            prometheus: PrometheusConfig::default(),
-            opentracing: OpentracingConfig::default(),
-            sentry: SentryConfig::default(),
-        }
-    }
 }
 
 /// OpenTelemetry / OTLP span-exporter configuration. Lives under

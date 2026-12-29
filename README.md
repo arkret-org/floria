@@ -179,11 +179,11 @@ See [examples/compose.yml](./examples/compose.yml) for full instructions.
 ## Production Deployment Checklist
 
 Before exposing floria to the public internet, walk every item below.
-Read the `hardening` object from Floria's `GET /health` for its runtime
-checks. Codmin's `/hardening` dashboard currently covers Coland and
+Use the internal bearer token with `GET /_floria/admin/hardening` to read
+the four local checks. Anonymous `GET /health` reports service health only. Codmin's `/hardening` dashboard currently covers Coland and
 Coauth. Inspect Floria separately and verify deployment settings below.
 
-- [ ] `http.notify_auth.production_mode true` (surfaced as `hardening.admin_auth_mode`)
+- [ ] `http.notify_auth.production_mode true` (`hardening.development_mode` is false)
 - [ ] TLS terminated at the reverse proxy — floria has no in-process TLS listener
 - [ ] CSP header configured at the reverse proxy
 - [ ] CORS limited to the allowed origins for station callers

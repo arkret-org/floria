@@ -16,16 +16,15 @@ use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
 use prometheus::{Histogram, register_histogram, register_int_counter_vec};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, Identity, Proxy, StatusCode};
+use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use sha2::Sha256;
 
-use super::reqwest_support::{header_value, parse_retry_after};
+use super::reqwest_support::{build_http_client, header_value, parse_retry_after};
 use super::{
     AppMatcher, ConcurrencyGate, Pushkin, build_blind_routing_data, inflight_limit,
     max_connections, sanitized_provider_payload,
 };
-use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext};
@@ -60,11 +59,11 @@ pub struct CustomPushkin {
 enum CustomAuth {
     None,
     Bearer {
-        token: String,
+        token: zeroize::Zeroizing<String>,
     },
     Hmac {
         key_id: String,
-        secret: Vec<u8>,
+        secret: zeroize::Zeroizing<Vec<u8>>,
         header: String,
     },
 }
@@ -108,7 +107,9 @@ impl CustomPushkin {
                 let token = app
                     .get_string("bearer_token")?
                     .context("custom pushkin auth=bearer requires bearer_token")?;
-                CustomAuth::Bearer { token }
+                CustomAuth::Bearer {
+                    token: token.into(),
+                }
             }
             "hmac" => {
                 let key_id = app
@@ -122,7 +123,7 @@ impl CustomPushkin {
                     .unwrap_or_else(|| "x-floria-signature".to_owned());
                 CustomAuth::Hmac {
                     key_id,
-                    secret: secret.into_bytes(),
+                    secret: secret.into_bytes().into(),
                     header,
                 }
             }
@@ -198,7 +199,10 @@ impl CustomPushkin {
         match &self.auth {
             CustomAuth::None => {}
             CustomAuth::Bearer { token } => {
-                headers.insert(AUTHORIZATION, header_value(&format!("Bearer {token}"))?);
+                headers.insert(
+                    AUTHORIZATION,
+                    header_value(&format!("Bearer {}", token.as_str()))?,
+                );
             }
             CustomAuth::Hmac {
                 key_id,
@@ -293,34 +297,6 @@ impl Pushkin for CustomPushkin {
         })?;
         self.send_once(notification, device).await
     }
-}
-
-fn build_http_client(proxy: Option<&str>, identity_path: Option<&Path>) -> Result<Client> {
-    crate::ensure_rustls_crypto_provider();
-    let mut builder = Client::builder()
-        .https_only(true)
-        .user_agent("floria")
-        .connect_timeout(super::reqwest_support::CONNECT_TIMEOUT)
-        .timeout(super::reqwest_support::REQUEST_TIMEOUT)
-        .dns_resolver(crate::egress::dns_resolver())
-        .http2_adaptive_window(true)
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(proxy) = proxy {
-        builder =
-            builder.proxy(Proxy::all(proxy).with_context(|| {
-                format!("invalid proxy URL `{}`", redact_url_credentials(proxy))
-            })?);
-    }
-    if let Some(path) = identity_path {
-        let pem =
-            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
-        let identity = Identity::from_pem(&pem).context("invalid client certificate bundle")?;
-        builder = builder.identity(identity);
-    }
-    arkret_egress_reqwest::apply_explicit_tls_roots(builder)
-        .map_err(anyhow::Error::msg)?
-        .build()
-        .context("failed to build custom HTTP client")
 }
 
 #[cfg(test)]

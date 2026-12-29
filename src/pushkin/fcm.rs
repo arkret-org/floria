@@ -9,8 +9,8 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use prometheus::{
     Histogram, IntGauge, register_histogram, register_int_counter_vec, register_int_gauge,
 };
+use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, Proxy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
@@ -21,7 +21,6 @@ use super::{
     max_connections, notification_badge_count, notification_unread_increment_count,
     sanitized_provider_payload,
 };
-use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, NotificationExt};
@@ -113,28 +112,7 @@ impl FcmPushkin {
         let send_badge_counts = app.get_bool("send_badge_counts")?.unwrap_or(true);
         let base_request_body = app.get_object("fcm_options")?.unwrap_or_default();
 
-        // FCM v1 multicast = many concurrent /messages:send calls
-        // sharing one HTTP/2 connection. ALPN handles the upgrade
-        // over TLS; adaptive_window lets reqwest grow the receive
-        // window as throughput climbs so per-stream pacing stays
-        // pipeline-bound rather than window-bound.
-        let mut client_builder = Client::builder()
-            .https_only(true)
-            .user_agent("floria")
-            .connect_timeout(super::reqwest_support::CONNECT_TIMEOUT)
-            .timeout(super::reqwest_support::REQUEST_TIMEOUT)
-            .dns_resolver(crate::egress::dns_resolver())
-            .redirect(reqwest::redirect::Policy::none())
-            .http2_adaptive_window(true);
-        if let Some(proxy) = config.outbound_proxy() {
-            client_builder = client_builder.proxy(Proxy::all(proxy).with_context(|| {
-                format!("invalid proxy URL `{}`", redact_url_credentials(proxy))
-            })?);
-        }
-        let client = client_builder
-            .build()
-            .context("failed to build FCM client")?;
-
+        let client = super::reqwest_support::build_reqwest_client(config)?;
         let project_id = app
             .get_string("project_id")?
             .context("FCM config requires project_id")?;
@@ -143,8 +121,11 @@ impl FcmPushkin {
             .context("FCM config requires service_account_file")?;
         let content = std::fs::read_to_string(&service_account_file)
             .with_context(|| format!("failed to read {}", service_account_file.display()))?;
+        let content = zeroize::Zeroizing::new(content);
         let key: ServiceAccountKey =
             serde_json::from_str(&content).context("invalid service account JSON")?;
+        crate::egress::validate_http_url_for_egress(&key.token_uri, "FCM token endpoint")
+            .map_err(anyhow::Error::msg)?;
         let private_key = EncodingKey::from_rsa_pem(key.private_key.as_bytes())
             .context("invalid service account private key")?;
 
@@ -253,6 +234,14 @@ impl FcmPushkin {
         FCM_STATUS_CODES
             .with_label_values(&[self.name(), &response.status().as_u16().to_string()])
             .inc();
+        service_account
+            .cache
+            .check_authorization(
+                &token,
+                response.status(),
+                parse_retry_after(response.headers()),
+            )
+            .await?;
         self.handle_v1_response(response).await
     }
 
@@ -371,14 +360,10 @@ impl Pushkin for FcmPushkin {
 
 impl ServiceAccountSigner {
     async fn access_token(&self, client: &Client) -> Result<String, DispatchError> {
-        if let Some(token) = self.cache.valid_token().await {
-            return Ok(token);
-        }
-        let _refresh = self.cache.begin_refresh().await;
-        if let Some(token) = self.cache.valid_token().await {
-            return Ok(token);
-        }
+        self.cache.get_or_refresh(self.exchange_token(client)).await
+    }
 
+    async fn exchange_token(&self, client: &Client) -> Result<String, DispatchError> {
         #[derive(Serialize)]
         struct Claims<'a> {
             iss: &'a str,
@@ -405,55 +390,20 @@ impl ServiceAccountSigner {
         )
         .map_err(|error| DispatchError::internal(format!("failed to sign Google JWT: {error}")))?;
 
-        let token: AccessTokenResponse = client
-            .post(&self.token_uri)
-            .form(&[
-                (
-                    "grant_type",
-                    "urn:ietf:parameters:oauth:grant-type:jwt-bearer",
-                ),
-                ("assertion", jwt.as_str()),
-            ])
-            .send()
-            .await
-            .map_err(|error| {
-                DispatchError::temporary(
-                    format!("failed to fetch Google access token: {error}"),
-                    None,
-                )
-            })?
-            .error_for_status()
-            .map_err(|error| {
-                DispatchError::remote(format!("Google token endpoint rejected request: {error}"))
-            })?
-            .json()
-            .await
-            .map_err(|error| {
-                DispatchError::remote(format!("failed to parse Google access token: {error}"))
-            })?;
-
+        let jwt = zeroize::Zeroizing::new(jwt);
         self.cache
-            .store(
-                token.access_token.clone(),
-                Instant::now()
-                    .checked_add(Duration::from_secs(token.expires_in))
-                    .ok_or_else(|| DispatchError::remote("provider token expiry out of range"))?,
-            )
-            .await;
-        Ok(token.access_token)
+            .exchange(client.post(&self.token_uri).form(&[
+                ("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
+                ("assertion", jwt.as_str()),
+            ]))
+            .await
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct AccessTokenResponse {
-    access_token: String,
-    expires_in: u64,
-}
-
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ServiceAccountKey {
     client_email: String,
-    private_key: String,
+    private_key: zeroize::Zeroizing<String>,
     #[serde(default = "default_token_uri")]
     token_uri: String,
 }
@@ -474,9 +424,6 @@ fn classify_fcm_v1_response(
         )),
         400 => Err(DispatchError::remote(format!(
             "invalid FCM request: {body}"
-        ))),
-        401 => Err(DispatchError::remote(format!(
-            "FCM authorization failed: {body}"
         ))),
         403 => Err(DispatchError::remote(format!(
             "FCM sender mismatch: {body}"

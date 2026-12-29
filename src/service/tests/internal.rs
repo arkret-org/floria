@@ -14,7 +14,7 @@ use crate::retry_queue::{RetryEnvelope, RetryQueue, RetryQueueConfig};
 
 const INTERNAL_TOKEN: &str = "internal-test-token";
 
-fn test_service_with_internal_auth() -> Service {
+pub(super) fn test_service_with_internal_auth() -> Service {
     let registry = PushkinRegistry::new(HashMap::new());
     let mut state = AppState::new(Arc::new(registry));
     state.internal_auth = internal_auth_config();
@@ -53,14 +53,15 @@ fn dead_letter_envelope(request_id: &str) -> RetryEnvelope {
     )
 }
 
-fn internal_auth(request: RequestBuilder) -> RequestBuilder {
+pub(super) fn internal_auth(request: RequestBuilder) -> RequestBuilder {
     request.bearer_auth(INTERNAL_TOKEN)
 }
 
 fn internal_auth_config() -> InternalAuthConfig {
-    let mut config = InternalAuthConfig::default();
-    config.bearer_tokens = vec![INTERNAL_TOKEN.to_owned()];
-    config
+    InternalAuthConfig {
+        bearer_tokens: vec![INTERNAL_TOKEN.to_owned()],
+        ..Default::default()
+    }
 }
 
 #[tokio::test]
@@ -120,8 +121,10 @@ async fn internal_routes_reject_missing_and_invalid_bearer() {
 
 #[tokio::test]
 async fn internal_routes_accept_hashed_bearer_token() {
-    let mut config = InternalAuthConfig::default();
-    config.bearer_token_hashes = vec![crate::auth::bearer_token_sha256_hex(INTERNAL_TOKEN)];
+    let config = InternalAuthConfig {
+        bearer_token_hashes: vec![crate::auth::bearer_token_sha256_hex(INTERNAL_TOKEN)],
+        ..Default::default()
+    };
     let service = test_service_with_internal_auth_config(config);
 
     let mut response = internal_auth(TestClient::get(
@@ -294,4 +297,22 @@ async fn dead_letters_rejects_invalid_limit() {
             json!("https://arkret.org/problems/schema_violation")
         );
     }
+}
+
+#[tokio::test]
+async fn public_health_omits_private_diagnostics() {
+    let service = test_service_with_internal_auth();
+    for path in ["_floria/admin/hardening", "_floria/integration/describe"] {
+        let res = TestClient::get(format!("http://127.0.0.1/{path}"))
+            .send(&service)
+            .await;
+        assert_eq!(res.status_code, Some(StatusCode::UNAUTHORIZED));
+    }
+    let mut res = TestClient::get("http://127.0.0.1/health")
+        .send(&service)
+        .await;
+    assert_eq!(
+        res.take_json::<Value>().await.unwrap(),
+        json!({"service":"floria","ok":true})
+    );
 }

@@ -10,19 +10,18 @@ use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use prometheus::{
     Histogram, IntGauge, register_histogram, register_int_counter_vec, register_int_gauge,
 };
+use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
-use reqwest::{Client, Identity, Proxy};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::reqwest_support::header_value;
+use super::reqwest_support::{build_http_client, header_value};
 use super::{
     AppMatcher, ConcurrencyGate, Pushkin, build_blind_routing_data, inflight_limit,
     notification_badge_count, sanitized_provider_payload,
 };
-use crate::auth::redact_url_credentials;
 use crate::config::{AppConfig, Config};
 use crate::error::DispatchError;
 use crate::models::{DeviceExt, NotificationContext, NotificationExt};
@@ -203,6 +202,7 @@ impl ApnsPushkin {
                 .context("APNS token auth requires topic")?;
             let pem = std::fs::read(&keyfile)
                 .with_context(|| format!("failed to read {}", keyfile.display()))?;
+            let pem = zeroize::Zeroizing::new(pem);
             let key = EncodingKey::from_ec_pem(&pem).context("invalid APNS p8 key")?;
             ApnsAuth::Token {
                 topic,
@@ -611,30 +611,6 @@ fn is_provider_token_failure(error: &DispatchError) -> Option<&'static str> {
         }
         _ => None,
     }
-}
-
-fn build_http_client(proxy: Option<&str>, identity_path: Option<&Path>) -> Result<Client> {
-    let mut builder = Client::builder()
-        .https_only(true)
-        .tls_backend_rustls()
-        .connect_timeout(super::reqwest_support::CONNECT_TIMEOUT)
-        .timeout(super::reqwest_support::REQUEST_TIMEOUT)
-        .dns_resolver(crate::egress::dns_resolver())
-        .redirect(reqwest::redirect::Policy::none())
-        .http2_adaptive_window(true);
-    if let Some(proxy) = proxy {
-        builder =
-            builder.proxy(Proxy::all(proxy).with_context(|| {
-                format!("invalid proxy URL `{}`", redact_url_credentials(proxy))
-            })?);
-    }
-    if let Some(identity_path) = identity_path {
-        let pem = std::fs::read(identity_path)
-            .with_context(|| format!("failed to read {}", identity_path.display()))?;
-        let identity = Identity::from_pem(&pem).context("invalid PEM certificate bundle")?;
-        builder = builder.identity(identity);
-    }
-    builder.build().context("failed to build APNS HTTP client")
 }
 
 fn trim_chars(input: &str, max: usize) -> String {

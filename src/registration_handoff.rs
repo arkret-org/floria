@@ -9,20 +9,17 @@ use arkret_push::{
     PushRegistrationHandoffState, PushRegistrationInstallationReceipt,
 };
 use arkret_wire::{Audience, DidCoreId, DidUrl, Hash, PayloadProof};
-use base64::Engine as _;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
-use rand::RngExt as _;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use zeroize::Zeroizing;
 
+use crate::aead_envelope::Envelope;
 use crate::config::RegistrationHandoffConfig;
 use crate::postgres_support::{PostgresPool, SqlTableName};
 use crate::registrations::GatewayRegistration;
 
 const ROUTE_AAD_PREFIX: &[u8] = b"floria:push-registration-route:v1\0";
-const NONCE_LEN: usize = 12;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApplyRegistrationError {
@@ -39,7 +36,7 @@ pub struct RegistrationHandoffStore {
     gateway_id: DidCoreId,
     verification_method: DidUrl,
     signing_key: Arc<ed25519_dalek::SigningKey>,
-    encryption_master_key: [u8; 32],
+    encryption_master_key: Zeroizing<[u8; 32]>,
 }
 
 impl std::fmt::Debug for RegistrationHandoffStore {
@@ -104,7 +101,7 @@ impl RegistrationHandoffStore {
             signing_key: Arc::new(ed25519_dalek::SigningKey::from_bytes(
                 &config.receipt_signing_seed()?,
             )),
-            encryption_master_key: config.encryption_key()?,
+            encryption_master_key: config.encryption_key()?.into(),
         };
         store.ensure_schema().await?;
         Ok(Some(store))
@@ -127,7 +124,7 @@ impl RegistrationHandoffStore {
             verification_method: DidUrl::new("did:web:push.example.com#handoff")
                 .expect("valid test handoff verification method"),
             signing_key: Arc::new(ed25519_dalek::SigningKey::from_bytes(&[7_u8; 32])),
-            encryption_master_key: [9_u8; 32],
+            encryption_master_key: [9_u8; 32].into(),
         }
     }
 
@@ -249,19 +246,15 @@ impl RegistrationHandoffStore {
     ) -> Result<Vec<Option<GatewayRegistration>>> {
         let ids: Vec<&str> = installations.iter().map(|id| id.as_str()).collect();
 
-        crate::postgres_support::retry_serializable(|| async {
-            self.pool.acquire().await?.with_client(async |client| {
-                let mut transaction = client
-                    .build_transaction()
-                    .isolation_level(tokio_postgres::IsolationLevel::Serializable)
-                    .start().await?;
-                let rows = transaction.query(
+        self.pool.acquire().await?.with_client(async |client| {
+            let rows = client.query(
                     &format!(
-                        "SELECT push_registration_handle,route_ciphertext FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND push_registration_handle=ANY($3::text[]) AND successor_push_registration_handle IS NULL ORDER BY push_registration_handle FOR UPDATE",
+                        "SELECT push_registration_handle,route_ciphertext FROM {table} WHERE source_station_id=$1 AND state='active' AND push_target_id=$2 AND push_registration_handle=ANY($3::text[]) AND successor_push_registration_handle IS NULL ORDER BY push_registration_handle",
                         table = self.table.as_sql(),
                     ),
                     &[&source.as_str(), &target.as_str(), &ids],
                 ).await?;
+                let mut expired=Vec::new();
                 let at = arkret_canonical::Timestamp::now();
                 let mut selected = std::collections::BTreeMap::new();
                 for row in rows {
@@ -271,14 +264,7 @@ impl RegistrationHandoffStore {
                         .ok_or_else(|| anyhow::anyhow!("active handoff has no provider route"))?;
                     let route = self.open_route(source, &push_registration_handle, &ciphertext)?;
                     if route.expires_at.is_some_and(|expires_at| at >= expires_at) {
-                        tombstone_route(
-                            &mut transaction,
-                            self.table.as_sql(),
-                            source,
-                            &push_registration_handle,
-                            target,
-                            at,
-                        ).await?;
+                        expired.push(push_registration_handle);
                         continue;
                     }
                     let installation = arkret_push::PushRegistrationId::new(push_registration_handle)
@@ -294,9 +280,14 @@ impl RegistrationHandoffStore {
                         bail!("ambiguous active handoff for push target/registration");
                     }
                 }
-                transaction.commit().await?;
+                // The installation is immutable. Never touch a replacement or a concurrent revocation.
+                if !expired.is_empty(){
+                    client.execute(&format!("UPDATE {} SET state='revoked',route_ciphertext=NULL,stored_at=$4
+                        WHERE source_station_id=$1 AND push_target_id=$2 AND push_registration_handle=ANY($3::text[])
+                        AND state='active' AND successor_push_registration_handle IS NULL",self.table.as_sql()),
+                        &[&source.as_str(),&target.as_str(),&expired,&arkret_canonical::format_timestamp_canonical(at)]).await?;
+                }
                 Ok(installations.iter().map(|id| selected.get(id).cloned()).collect())
-            }).await
         }).await
     }
 
@@ -567,24 +558,8 @@ impl RegistrationHandoffStore {
     ) -> Result<String> {
         let cipher = self.tenant_cipher(source)?;
         let aad = route_aad(source, push_registration_handle);
-        let plaintext = arkret_canonical::canonical::canonical_json_bytes(route)?;
-        let mut nonce_bytes = [0_u8; NONCE_LEN];
-        rand::rng().fill(&mut nonce_bytes);
-        #[allow(deprecated)]
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let ciphertext = cipher
-            .encrypt(
-                nonce,
-                Payload {
-                    msg: &plaintext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("provider route encryption failed"))?;
-        let mut envelope = Vec::with_capacity(NONCE_LEN + ciphertext.len());
-        envelope.extend_from_slice(&nonce_bytes);
-        envelope.extend_from_slice(&ciphertext);
-        Ok(base64::engine::general_purpose::STANDARD.encode(envelope))
+        let plaintext = Zeroizing::new(arkret_canonical::canonical::canonical_json_bytes(route)?);
+        cipher.seal(&plaintext, &aad)
     }
 
     fn open_route(
@@ -593,38 +568,21 @@ impl RegistrationHandoffStore {
         push_registration_handle: &str,
         envelope: &str,
     ) -> Result<EncryptedProviderRoute> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(envelope)
-            .context("provider route envelope is not base64")?;
-        if bytes.len() < NONCE_LEN {
-            bail!("provider route envelope is shorter than its nonce");
-        }
-        let (nonce_bytes, ciphertext) = bytes.split_at(NONCE_LEN);
-        #[allow(deprecated)]
-        let nonce = Nonce::from_slice(nonce_bytes);
         let plaintext = self
             .tenant_cipher(source)?
-            .decrypt(
-                nonce,
-                Payload {
-                    msg: ciphertext,
-                    aad: &route_aad(source, push_registration_handle),
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("provider route decryption failed"))?;
+            .open(envelope, &route_aad(source, push_registration_handle))?;
         serde_json::from_slice(&plaintext).context("provider route plaintext is invalid")
     }
 
-    fn tenant_cipher(&self, source: &DidCoreId) -> Result<ChaCha20Poly1305> {
+    fn tenant_cipher(&self, source: &DidCoreId) -> Result<Envelope> {
         let hkdf = Hkdf::<Sha256>::new(
             Some(b"floria:push-registration-tenant:v1"),
-            &self.encryption_master_key,
+            &*self.encryption_master_key,
         );
-        let mut key = [0_u8; 32];
-        hkdf.expand(source.as_str().as_bytes(), &mut key)
+        let mut key = Zeroizing::new([0_u8; 32]);
+        hkdf.expand(source.as_str().as_bytes(), &mut *key)
             .map_err(|_| anyhow::anyhow!("failed to derive tenant registration key"))?;
-        #[allow(deprecated)]
-        Ok(ChaCha20Poly1305::new(Key::from_slice(&key)))
+        Ok(Envelope::new(key))
     }
 }
 

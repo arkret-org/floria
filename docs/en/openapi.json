@@ -26,6 +26,7 @@
     "/_floria/integration/describe": {
       "get": {
         "operationId": "integrationDescribe",
+        "security": [{"InternalBearer": []}],
         "summary": "Describe floria integration surfaces",
         "responses": {
           "200": {
@@ -44,6 +45,7 @@
   },
   "components": {
     "securitySchemes": {
+      "InternalBearer": {"type": "http", "scheme": "bearer"},
       "HttpMessageSignature": {
         "$ref": "https://raw.githubusercontent.com/arkret-org/arkret/466602de28106a7d4a3c6aa7f3bf665e7a2aba3a/spec/v1/artifacts/openapi/arkret-service-api.openapi.yaml#/components/securitySchemes/HttpMessageSignature"
       },

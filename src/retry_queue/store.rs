@@ -15,6 +15,11 @@ pub(crate) enum Decision {
     Conflict,
 }
 
+pub(super) struct Maintenance {
+    pub usage: (i64, i64),
+    pub backlog: bool,
+}
+
 pub(super) struct Store {
     pool: PostgresPool,
     gateway: String,
@@ -177,7 +182,7 @@ impl Store {
         }).await
     }
 
-    pub(super) async fn maintain(&self, capacity: i64) -> Result<(i64, i64)> {
+    pub(super) async fn maintain(&self, capacity: i64) -> Result<Maintenance> {
         self.maintain_with_retention(capacity, Duration::from_secs(24 * 60 * 60))
             .await
     }
@@ -186,23 +191,33 @@ impl Store {
         &self,
         capacity: i64,
         retention: Duration,
-    ) -> Result<(i64, i64)> {
+    ) -> Result<Maintenance> {
         let seconds = retention.as_secs_f64();
         self.pool.acquire().await?.with_client(async |client|{
-            client.execute("DELETE FROM floria_provider_budget WHERE gateway=$1 AND route IN (
+            let idle=client.execute("DELETE FROM floria_provider_budget WHERE gateway=$1 AND route IN (
                 SELECT route FROM floria_provider_budget WHERE gateway=$1 AND touched < now()-interval '1 hour'
                 AND blocked_until <= now() ORDER BY touched LIMIT 512 FOR UPDATE SKIP LOCKED)", &[&self.gateway]).await?;
             // Separate short transactions. Skip rows another gateway worker
             // is pruning and never remove receipts that still own a job.
+            let started=Instant::now();
+            let mut backlog=idle==512;
             for _ in 0..16 {
                 let dead = client.execute("DELETE FROM floria_notify_jobs WHERE id IN (
-                    SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal='dead'
-                    ORDER BY due DESC,id DESC OFFSET $2 LIMIT 256)", &[&self.gateway,&capacity]).await?;
+                    SELECT j.id FROM floria_notify_jobs j WHERE j.gateway=$1 AND j.terminal='dead'
+                    AND (j.due,j.id) <= (SELECT due,id FROM floria_notify_jobs WHERE gateway=$1 AND terminal='dead'
+                        ORDER BY due DESC,id DESC OFFSET $2 LIMIT 1)
+                    ORDER BY j.due,j.id LIMIT 256 FOR UPDATE SKIP LOCKED)", &[&self.gateway,&capacity]).await?;
+                let corrupt=client.execute("DELETE FROM floria_notify_jobs WHERE id IN (
+                    SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal='corrupt'
+                    AND due < now()-$2::float8*interval '1 second'
+                    ORDER BY due,id LIMIT 256 FOR UPDATE SKIP LOCKED)",&[&self.gateway,&seconds]).await?;
                 let receipts = client.execute("DELETE FROM floria_notify_receipts WHERE gateway=$1 AND request_key IN
                     (SELECT r.request_key FROM floria_notify_receipts r WHERE r.gateway=$1 AND created_at < now()-$2::float8*interval '1 second'
                      AND NOT EXISTS (SELECT 1 FROM floria_notify_jobs j WHERE j.gateway=r.gateway AND j.request_key=r.request_key)
                      ORDER BY created_at,request_key LIMIT 256 FOR UPDATE SKIP LOCKED)", &[&self.gateway, &seconds]).await?;
-                if dead < 256 && receipts < 256 {
+                let full=dead==256 || corrupt==256 || receipts==256;
+                backlog=idle==512 || full;
+                if !full || started.elapsed()>=Duration::from_millis(250) {
                     break;
                 }
             }
@@ -210,27 +225,61 @@ impl Store {
                 "SELECT pending_jobs,pending_bytes FROM floria_notify_usage WHERE gateway=$1",
                 &[&self.gateway],
             ).await?;
-            Ok((row.get(0), row.get(1)))
+            let stats=client.query_one("SELECT count(*), coalesce(sum(octet_length(payload)),0)::bigint,
+                coalesce(extract(epoch FROM now()-min(due)),0)::bigint FROM floria_notify_jobs
+                WHERE gateway=$1 AND terminal='corrupt'", &[&self.gateway]).await?;
+            crate::metrics::quarantine_usage(stats.get(0),stats.get(1),stats.get(2));
+            Ok(Maintenance{usage:(row.get(0), row.get(1)),backlog})
         }).await
     }
 
     pub(super) async fn claim(&self) -> Result<Option<Claim>> {
         self.pool.acquire().await?.with_client(async |client| {
-            let Some(row)=client.query_opt("UPDATE floria_notify_jobs SET lease=lease+1, due=clock_timestamp()+interval '2 minutes'
+            // Start before the round trip so transit time only shortens our local budget.
+            let deadline=tokio::time::Instant::now()+CLAIM_LEASE;
+            let Some(row)=client.query_opt("UPDATE floria_notify_jobs SET lease=lease+1, due=clock_timestamp()+$2::float8*interval '1 second'
                 WHERE id=(SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal IS NULL AND due<=now()
                     ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
-                RETURNING id,lease,payload",&[&self.gateway]).await? else {return Ok(None)};
+                RETURNING id,lease,payload",&[&self.gateway,&CLAIM_LEASE.as_secs_f64()]).await? else {return Ok(None)};
             let id:i64=row.get(0);
             let lease:i64=row.get(1);
             match self.decode(row.get(2)) {
-                Ok(job)=>Ok(Some(Claim{id,lease,job,permit:None})),
+                Ok(job)=>Ok(Some(Claim{id,lease,job,permit:None,deadline})),
                 Err(_) => {
-                    client.execute("UPDATE floria_notify_jobs SET terminal='corrupt' WHERE id=$1 AND lease=$2 AND due>clock_timestamp()",
-                        &[&id,&lease]).await?;
-                    tracing::error!(id,"quarantined unreadable notify job");
+                    if self.quarantine(client,id,lease).await? {
+                        tracing::error!(id,"quarantined unreadable notify job");
+                    } else {
+                        tracing::warn!(id,"expired quarantine claim");
+                    }
                     Ok(None)
                 }
             }
+        }).await
+    }
+
+    pub(super) async fn quarantine(
+        &self,
+        client: &tokio_postgres::Client,
+        id: i64,
+        lease: i64,
+    ) -> Result<bool> {
+        let changed = client
+            .execute(
+                "UPDATE floria_notify_jobs SET terminal='corrupt',due=clock_timestamp()
+            WHERE gateway=$1 AND id=$2 AND lease=$3 AND terminal IS NULL AND due>clock_timestamp()",
+                &[&self.gateway, &id, &lease],
+            )
+            .await?;
+        Ok(changed == 1)
+    }
+
+    pub(super) async fn quarantined(&self, limit: i64) -> Result<Vec<serde_json::Value>> {
+        self.pool.acquire().await?.with_client(async |client|{
+            let rows=client.query("SELECT id,octet_length(payload),extract(epoch FROM due)::bigint
+                FROM floria_notify_jobs WHERE gateway=$1 AND terminal='corrupt' ORDER BY due DESC,id DESC LIMIT $2",
+                &[&self.gateway,&limit]).await?;
+            Ok(rows.iter().map(|row|serde_json::json!({"id":row.get::<_,i64>(0),
+                "payload_bytes":row.get::<_,i32>(1),"quarantined_at_unix":row.get::<_,i64>(2)})).collect())
         }).await
     }
 
@@ -322,7 +371,12 @@ impl Store {
 #[cfg(test)]
 impl Store {
     pub(super) async fn prune_expired_for_test(&self) -> Result<(i64, i64)> {
-        self.maintain_with_retention(1024, Duration::ZERO).await
+        loop {
+            let batch = self.maintain_with_retention(1024, Duration::ZERO).await?;
+            if !batch.backlog {
+                return Ok(batch.usage);
+            }
+        }
     }
 
     pub(super) async fn expire_for_test(&self, corrupt: bool) -> Result<()> {
@@ -331,12 +385,76 @@ impl Store {
             Ok(())
         }).await
     }
-    pub(super) async fn check_quarantine_and_cleanup(&self) -> Result<()> {
-        self.pool.acquire().await?.with_client(async |c|{
-            let count:i64=c.query_one("SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1 AND terminal='corrupt'",&[&self.gateway]).await?.get(0);
-            assert_eq!(count,2);
-            c.execute("DELETE FROM floria_notify_receipts WHERE gateway=$1",&[&self.gateway]).await?;
-            Ok(())
-        }).await
+    pub(super) async fn stale_quarantine(&self, id: i64, lease: i64) -> Result<bool> {
+        self.pool
+            .acquire()
+            .await?
+            .with_client(async |client| self.quarantine(client, id, lease).await)
+            .await
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn full_pruning_batches_continue_without_waiting_on_locked_rows() -> Result<()> {
+    let url = std::env::var("FLORIA_REGISTRATION_TEST_DATABASE_URL")?;
+    // Other tests provision triggers on startup. Keep the deliberately held
+    // row lock independent of those table-level DDL locks.
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await?;
+    tokio::spawn(connection);
+    let schema = format!("prune_{}", uuid::Uuid::new_v4().simple());
+    let mut scoped = reqwest::Url::parse(&url)?;
+    scoped
+        .query_pairs_mut()
+        .append_pair("options", &format!("-csearch_path={schema}"));
+    client
+        .batch_execute(&format!("CREATE SCHEMA {schema}"))
+        .await?;
+    let result = exercise_pruning(scoped.as_str()).await;
+    client
+        .batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await?;
+    result
+}
+
+#[cfg(test)]
+async fn exercise_pruning(url: &str) -> Result<()> {
+    let gateway = uuid::Uuid::new_v4().to_string();
+    let open = || Store::new(url, gateway.clone(), RetryQueueCipher::new(b"prune"));
+    let first = open().await?;
+    let second = open().await?;
+    first.pool.acquire().await?.with_client(async |client|{
+        client.execute("INSERT INTO floria_notify_receipts(gateway,request_key,key_hash,fingerprint,response,created_at)
+            SELECT $1, n::text,'hash','fp','{}',now()-interval '25 hours' FROM generate_series(1,5000) AS n",&[&gateway]).await?;
+        client.execute("INSERT INTO floria_notify_jobs(gateway,request_key,push_registration_handle,payload,reserved_bytes,terminal)
+            SELECT $1,n::text,'target','unreadable',10,'dead' FROM generate_series(1,2) AS n",&[&gateway]).await?;
+        let tx=client.transaction().await?;
+        tx.query_one("SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND request_key='1' FOR UPDATE",&[&gateway]).await?;
+        let batch=tokio::time::timeout(Duration::from_secs(5),second.maintain(0)).await??;
+        assert!(batch.backlog);
+        let count:i64=tx.query_one("SELECT count(*) FROM floria_notify_jobs WHERE gateway=$1",&[&gateway]).await?.get(0);
+        assert_eq!(count,1);
+        tx.rollback().await?;
+        Ok(())
+    }).await?;
+    let (a, b) = tokio::join!(first.maintain(0), second.maintain(0));
+    a?;
+    b?;
+    while first.maintain(0).await?.backlog {}
+    first
+        .pool
+        .acquire()
+        .await?
+        .with_client(async |client| {
+            let count: i64 = client
+                .query_one(
+                    "SELECT count(*) FROM floria_notify_receipts WHERE gateway=$1",
+                    &[&gateway],
+                )
+                .await?
+                .get(0);
+            assert_eq!(count, 0);
+            Ok(())
+        })
+        .await
 }

@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * 0"
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,7 +34,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
+          ref: 10382c1f1ca1e1276b7b520be6483ead8591d52a
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -53,7 +56,7 @@ jobs:
   rust:
     name: Rust Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
 
     services:
       redis:
@@ -66,7 +69,7 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       postgres:
-        image: postgres:16
+        image: postgres:17
         env:
           POSTGRES_USER: floria
           POSTGRES_PASSWORD: floria
@@ -94,7 +97,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
+          ref: 10382c1f1ca1e1276b7b520be6483ead8591d52a
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -112,7 +115,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/coland
-          ref: e4c1bc9a6097202d075c245a4d99722bb446cd2a
+          ref: 707208ef9813e183e1b42d2986a3ac0f9e21b66b
           path: coland
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 
@@ -135,6 +138,12 @@ jobs:
       - name: Run tests
         run: cargo +stable test --workspace --all-targets --locked
 
+      - name: Run isolated capacity and wall-clock expiry probes
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          FLORIA_SOAK_REALTIME: "1"
+        run: cargo +stable test --locked --lib -- --ignored --nocapture
+
   msrv:
     name: MSRV (Cargo.toml rust-version)
     runs-on: ubuntu-latest
@@ -149,7 +158,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: ${{ github.repository_owner }}/arkret-rust-sdk
-          ref: ee06a07ed8a95a7ca7b2f3ddaed90ed1ba20a599
+          ref: 10382c1f1ca1e1276b7b520be6483ead8591d52a
           path: arkret-rust-sdk
           token: ${{ secrets.CI_REPO_TOKEN || github.token }}
 

@@ -8,22 +8,20 @@ use crate::models::{NotificationContext, NotificationExt, PushNotifyHttpResponse
 mod store;
 use anyhow::{Context, Result};
 use arkret_retry::{Jitter, RetryPolicy};
-use base64::Engine;
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use store::Store;
 pub(crate) use store::{Decision, Submission};
+use zeroize::Zeroizing;
 
+use crate::aead_envelope::Envelope;
 use crate::postgres_support::PostgresPool;
 
 /// AAD tag bound into every encrypted retry-queue envelope so a
 /// payload moved between key prefixes / queues can't be replayed
 /// against the wrong scope.
 const RETRY_QUEUE_AAD: &[u8] = b"floria:retry_queue:v1";
-const RETRY_NONCE_LEN: usize = 12;
 // Reserve space for the longest redacted error and growth of the retry
 // timestamp and attempt count, including base64 expansion.
 const RETRY_HEADROOM: i64 = 128;
@@ -33,7 +31,7 @@ const RETRY_HEADROOM: i64 = 128;
 /// with SHA-256 so the caller can pass any byte string.
 #[derive(Clone)]
 pub struct RetryQueueCipher {
-    cipher: ChaCha20Poly1305,
+    cipher: Envelope,
 }
 
 impl std::fmt::Debug for RetryQueueCipher {
@@ -44,56 +42,15 @@ impl std::fmt::Debug for RetryQueueCipher {
 
 impl RetryQueueCipher {
     pub fn new(key_material: &[u8]) -> Self {
-        let key = Sha256::digest(key_material);
-        // `chacha20poly1305 = "0.10"` is pinned to `generic-array = "0.14"`,
-        // but `sha2 = "0.11"` from transitive deps exposes a deprecation
-        // shim on `from_slice`. The chacha20poly1305 API still requires
-        // this call shape until the crate moves to generic-array 1.x.
-        #[allow(deprecated)]
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-        Self { cipher }
-    }
-
-    fn encrypt(&self, plaintext: &[u8]) -> Result<String> {
-        let mut nonce_bytes = [0u8; RETRY_NONCE_LEN];
-        rand::rng().fill(&mut nonce_bytes);
-        #[allow(deprecated)]
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let ciphertext = self
-            .cipher
-            .encrypt(
-                nonce,
-                Payload {
-                    msg: plaintext,
-                    aad: RETRY_QUEUE_AAD,
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("retry-queue AEAD encryption failed"))?;
-        let mut envelope = Vec::with_capacity(RETRY_NONCE_LEN + ciphertext.len());
-        envelope.extend_from_slice(&nonce_bytes);
-        envelope.extend_from_slice(&ciphertext);
-        Ok(base64::engine::general_purpose::STANDARD.encode(envelope))
-    }
-
-    fn open(&self, wire: &str) -> Result<Vec<u8>> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(wire)
-            .context("retry-queue envelope is not valid base64")?;
-        if bytes.len() < RETRY_NONCE_LEN {
-            anyhow::bail!("retry-queue envelope is shorter than the nonce");
+        Self {
+            cipher: Envelope::new(Zeroizing::new(Sha256::digest(key_material).into())),
         }
-        let (nonce_bytes, ciphertext) = bytes.split_at(RETRY_NONCE_LEN);
-        #[allow(deprecated)]
-        let nonce = Nonce::from_slice(nonce_bytes);
-        self.cipher
-            .decrypt(
-                nonce,
-                Payload {
-                    msg: ciphertext,
-                    aad: RETRY_QUEUE_AAD,
-                },
-            )
-            .map_err(|_| anyhow::anyhow!("retry-queue AEAD decryption failed"))
+    }
+    fn encrypt(&self, plaintext: &[u8]) -> Result<String> {
+        self.cipher.seal(plaintext, RETRY_QUEUE_AAD)
+    }
+    fn open(&self, wire: &str) -> Result<Zeroizing<Vec<u8>>> {
+        self.cipher.open(wire, RETRY_QUEUE_AAD)
     }
 }
 
@@ -200,6 +157,7 @@ impl RetryQueueConfig {
 
 #[derive(Clone)]
 struct Claim {
+    deadline: tokio::time::Instant,
     permit: Option<ProviderPermit>,
     id: i64,
     lease: i64,
@@ -224,7 +182,11 @@ enum Backend {
     #[cfg(test)]
     Memory(std::sync::Mutex<Memory>),
 }
+const CLAIM_LEASE: Duration = Duration::from_secs(120);
+const SETTLEMENT_MARGIN: Duration = Duration::from_secs(10);
+
 pub struct RetryQueue {
+    unavailable: std::sync::atomic::AtomicUsize,
     config: RetryQueueConfig,
     backend: Backend,
 }
@@ -238,6 +200,7 @@ impl RetryQueue {
     ) -> Result<Self> {
         Ok(Self {
             config,
+            unavailable: Default::default(),
             backend: Backend::Postgres(Store::new(&url, gateway, cipher).await?),
         })
     }
@@ -245,6 +208,7 @@ impl RetryQueue {
     pub fn memory(config: RetryQueueConfig) -> Self {
         Self {
             config,
+            unavailable: Default::default(),
             backend: Backend::Memory(Default::default()),
         }
     }
@@ -281,7 +245,19 @@ impl RetryQueue {
             Backend::Memory(_) => "memory",
         }
     }
+    pub(crate) async fn quarantined(&self, limit: usize) -> Result<Vec<serde_json::Value>> {
+        self.run(async move |pg| pg.quarantined(limit as i64).await)
+            .await
+    }
+
+    pub(crate) fn workers_healthy(&self) -> bool {
+        self.unavailable.load(std::sync::atomic::Ordering::Relaxed) == 0
+    }
+
     pub async fn ready(&self) -> Result<(), String> {
+        if !self.workers_healthy() {
+            return Err("notify worker unavailable".into());
+        }
         match &self.backend {
             Backend::Postgres(pg) => pg.ready().await.map_err(|e| e.to_string()),
             #[cfg(test)]
@@ -318,7 +294,7 @@ impl RetryQueue {
             };
             let mut bytes = 0u64;
             for job in m.jobs.iter().chain(&jobs) {
-                let len = serde_json::to_vec(job)?.len() + RETRY_NONCE_LEN + 16;
+                let len = serde_json::to_vec(job)?.len() + crate::aead_envelope::NONCE_LEN + 16;
                 bytes += (len.div_ceil(3) * 4) as u64 + RETRY_HEADROOM as u64;
             }
             if m.jobs.len() + jobs.len() > self.config.max_pending_jobs as usize
@@ -362,6 +338,7 @@ impl RetryQueue {
                 .iter()
                 .position(|j| j.retry_at_unix_ms <= now_unix_ms())
                 .map(|i| Claim {
+                    deadline: tokio::time::Instant::now() + CLAIM_LEASE,
                     permit: None,
                     id: 0,
                     lease: 0,
@@ -434,40 +411,105 @@ pub async fn run_worker(
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     if queue.backend_name() == "postgres" {
-        // Each lane claims only when ready to dispatch. Leave pool capacity
-        // for admissions, lease checkpoints and settlement under load.
         let mut workers = tokio::task::JoinSet::new();
-        for _ in 0..config.dispatch_concurrency.clamp(1, 8) {
-            workers.spawn(process_jobs(
-                queue.clone(),
-                state.clone(),
-                config,
-                shutdown.clone(),
-            ));
-        }
-        tokio::select! {
-            _ = maintain_queue(queue) => unreachable!(),
-            _ = async {
-                while let Some(result) = workers.join_next().await {
-                    if let Err(error) = result {
-                        tracing::error!(%error,"notify worker terminated");
+        let count = config.dispatch_concurrency.clamp(1, 8);
+        for index in 0..=count {
+            let maintenance = index == count;
+            let role = if maintenance {
+                "maintenance"
+            } else {
+                "dispatch"
+            };
+            let queue = queue.clone();
+            let state = state.clone();
+            let shutdown = shutdown.clone();
+            workers.spawn(async move {
+                supervise(&queue, role, shutdown, |mut stop| {
+                    let queue = queue.clone();
+                    let state = state.clone();
+                    async move {
+                        if maintenance {
+                            tokio::select! {_=maintain_queue(queue)=>{},_=stop.changed()=>{}}
+                        } else {
+                            process_jobs(queue, state, config, stop).await;
+                        }
                     }
-                }
-            } => {}
+                })
+                .await
+            });
+        }
+        while let Some(result) = workers.join_next().await {
+            if !matches!(result, Ok(true)) {
+                // main treats any unexpected worker return as fatal and drains listeners.
+                return;
+            }
         }
     } else {
         process_jobs(queue, state, config, shutdown).await;
     }
 }
 
+async fn supervise<F: Future<Output = ()> + Send + 'static>(
+    queue: &RetryQueue,
+    role: &'static str,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut start: impl FnMut(tokio::sync::watch::Receiver<bool>) -> F,
+) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut failures = 0;
+    let mut lane = tokio::task::JoinSet::new();
+    let _configured = crate::metrics::worker_slot(role, "configured");
+    while !*shutdown.borrow() && shutdown.has_changed().is_ok() {
+        let started = Instant::now();
+        let running = crate::metrics::worker_slot(role, "running");
+        lane.spawn(start(shutdown.clone()));
+        let result = lane.join_next().await;
+        drop(running);
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+            return true;
+        }
+        if started.elapsed() >= Duration::from_secs(60) {
+            failures = 0;
+        }
+        failures += 1;
+        queue.unavailable.fetch_add(1, Relaxed);
+        tracing::error!(
+            role,
+            failures,
+            panicked = matches!(result, Some(Err(_))),
+            "notify worker exited unexpectedly"
+        );
+        crate::metrics::worker_exit(role);
+        if failures >= 5 {
+            return false;
+        }
+        tokio::select! {
+            _=tokio::time::sleep(Duration::from_millis(100 << (failures-1)))=>{},
+            _=shutdown.changed()=>return true,
+        }
+        queue.unavailable.fetch_sub(1, Relaxed);
+    }
+    true
+}
+
 async fn maintain_queue(queue: Arc<RetryQueue>) {
     let capacity = queue.config.dead_letter_capacity as i64;
     loop {
-        match queue.run(async move |pg| pg.maintain(capacity).await).await {
-            Ok((depth, bytes)) => crate::metrics::set_retry_queue_usage(depth, bytes),
-            Err(error) => tracing::warn!(%error, "notify maintenance failed"),
-        }
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        let delay = match queue.run(async move |pg| pg.maintain(capacity).await).await {
+            Ok(batch) => {
+                crate::metrics::set_retry_queue_usage(batch.usage.0, batch.usage.1);
+                if batch.backlog {
+                    Duration::from_millis(50)
+                } else {
+                    Duration::from_secs(30)
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "notify maintenance failed");
+                Duration::from_secs(30)
+            }
+        };
+        tokio::time::sleep(delay).await;
     }
 }
 
@@ -497,17 +539,26 @@ async fn process_jobs(
             };
             // Claim one at a time so a slow provider cannot exhaust another device's lease.
             let mut observation = DeliveryObservation::default();
-            let action = match deliver(
-                &queue,
-                &state,
-                &mut claim,
-                &mut registration,
-                &mut observation,
+            let cutoff = claim.deadline - SETTLEMENT_MARGIN;
+            let action = match tokio::time::timeout_at(
+                cutoff,
+                deliver(
+                    &queue,
+                    &state,
+                    &mut claim,
+                    &mut registration,
+                    &mut observation,
+                ),
             )
             .await
             {
-                Ok(action) => action,
-                Err(error) => {
+                Err(_) => {
+                    tracing::warn!(id = claim.id, "delivery lease budget exhausted");
+                    // Never overwrite a pending or ambiguous durable checkpoint.
+                    continue;
+                }
+                Ok(Ok(action)) => action,
+                Ok(Err(error)) => {
                     tracing::warn!(%error, id = claim.id, "could not checkpoint delivery");
                     break;
                 }
@@ -516,7 +567,10 @@ async fn process_jobs(
             let provider = claim.job.pushkin.clone();
             let delivered =
                 matches!(action, Action::Delivered).then(|| claim.job.notification.clone());
-            match queue.settle(claim, action).await {
+            match tokio::time::timeout_at(claim.deadline, queue.settle(claim, action))
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("settlement deadline exceeded")))
+            {
                 Ok(true) => {
                     processed += 1;
                     record_settlement(action, &provider, &observation, delivered.as_ref());
@@ -589,7 +643,7 @@ impl RegistrationSlots {
 #[derive(Default)]
 struct DeliveryObservation {
     registration_slot: Option<tokio::sync::OwnedSemaphorePermit>,
-    app: Option<String>,
+    dispatched: bool,
     unknown: bool,
     rejected: bool,
 }
@@ -702,11 +756,14 @@ async fn deliver(
         start_time: Instant::now(),
         allow_plaintext_metadata: job.allow_plaintext_metadata,
     };
-    observation.app = Some(app_id.to_owned());
+    observation.dispatched = true;
     // Bound each stage separately within the two-minute claim. An
     // ambiguous dispatch consumes the same attempt budget as an error.
-    let result = tokio::time::timeout(
-        Duration::from_secs(55),
+    let cutoff = claim.deadline - SETTLEMENT_MARGIN;
+    let now = tokio::time::Instant::now();
+    anyhow::ensure!(now < cutoff, "provider lease exhausted");
+    let result = tokio::time::timeout_at(
+        cutoff.min(now + Duration::from_secs(55)),
         pushkin.dispatch_notification(notification, &device, &context),
     )
     .await;
@@ -819,7 +876,6 @@ fn record_settlement(
     delivered: Option<&PushNotificationEnvelope>,
 ) {
     use crate::metrics;
-    let app = observation.app.as_deref();
     let outcome = match action {
         Action::Delivered => "delivered",
         Action::Wait(_) => "retry",
@@ -831,7 +887,7 @@ fn record_settlement(
             provider,
             if observation.unknown {
                 "provider_result_unknown"
-            } else if app.is_some() || observation.rejected {
+            } else if observation.dispatched || observation.rejected {
                 "provider_failure"
             } else {
                 "registration_unknown"
@@ -840,7 +896,7 @@ fn record_settlement(
         Action::Wait(_) => metrics::notify_retry_enqueued(provider),
         Action::Delivered => {}
     }
-    if let Some(app) = app {
+    if observation.dispatched {
         if let Some(notification) = delivered {
             crate::service::record_delivery(notification, provider, "accepted");
         } else {
@@ -852,7 +908,6 @@ fn record_settlement(
             metrics::notify_delivery_outcome_by_provider(provider, status, 1);
         }
         metrics::notify_retry_replayed(provider, outcome);
-        metrics::notify_delivery_outcome_by_app(app, outcome, 1);
     }
 }
 #[cfg(test)]

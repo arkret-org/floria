@@ -31,8 +31,7 @@ fn pushkin_with_allowed_endpoints(allowed_endpoints: Option<Vec<GlobMatcher>>) -
         matcher: AppMatcher::new("com.example.web".to_owned()).unwrap(),
         gate: ConcurrencyGate::new(1),
         connection_semaphore: Arc::new(Semaphore::new(1)),
-        client: super::super::reqwest_support::build_reqwest_client(&Config::default(), "floria")
-            .unwrap(),
+        client: super::super::reqwest_support::build_reqwest_client(&Config::default()).unwrap(),
         vapid_key: VapidKeyMaterial::from_signing_key(SigningKey::generate()),
         vapid_contact_email: "push@example.com".to_owned(),
         allowed_endpoints,

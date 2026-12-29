@@ -1,12 +1,12 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use anyhow::{Context, Result, anyhow};
 use arkret_wire::DidCoreId;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::models::RejectedDevice;
 
@@ -45,53 +45,75 @@ pub enum AuditEvent {
 
 #[derive(Debug)]
 pub struct JsonlAuditSink {
-    path: PathBuf,
-    lock: Mutex<()>,
+    sender: mpsc::Sender<AuditWrite>,
+}
+
+struct AuditWrite {
+    line: Vec<u8>,
+    done: oneshot::Sender<Result<(), String>>,
 }
 
 impl JsonlAuditSink {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            lock: Mutex::new(()),
-        }
+        let path = path.into();
+        let (sender, mut receiver) = mpsc::channel::<AuditWrite>(4096);
+        std::thread::Builder::new()
+            .name("floria-audit".into())
+            .spawn(move || {
+                let mut bytes = Vec::new();
+                let mut replies = Vec::new();
+                while let Some(mut entry) = receiver.blocking_recv() {
+                    bytes.clear();
+                    loop {
+                        bytes.extend_from_slice(&entry.line);
+                        replies.push(entry.done);
+                        if replies.len() >= 128 {
+                            break;
+                        }
+                        let Ok(next) = receiver.try_recv() else { break };
+                        entry = next;
+                    }
+                    // Reopen for each batch to honor external log rotation.
+                    let result = append_batch(&path, &bytes).map_err(|error| {
+                        format!("audit write failed for {}: {error}", path.display())
+                    });
+                    for done in replies.drain(..) {
+                        let _ = done.send(result.clone());
+                    }
+                }
+            })
+            .expect("start audit writer");
+        Self { sender }
     }
+}
+
+fn append_batch(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(bytes)?;
+    file.flush()
 }
 
 #[async_trait]
 impl AuditSink for JsonlAuditSink {
     async fn record(&self, event: &AuditEvent) -> Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|_| anyhow!("audit JSONL sink lock poisoned"))?;
-        if let Some(parent) = self.path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "failed to create audit JSONL directory {}",
-                    parent.display()
-                )
-            })?;
-        }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .with_context(|| format!("failed to open audit JSONL file {}", self.path.display()))?;
-        serde_json::to_writer(&mut file, event).with_context(|| {
-            format!("failed to serialize audit event to {}", self.path.display())
-        })?;
-        file.write_all(b"\n").with_context(|| {
-            format!(
-                "failed to write audit JSONL newline to {}",
-                self.path.display()
-            )
-        })?;
-        file.flush()
-            .with_context(|| format!("failed to flush audit JSONL file {}", self.path.display()))?;
-        Ok(())
+        let permit = self
+            .sender
+            .reserve()
+            .await
+            .context("audit writer stopped")?;
+        let (done, result) = oneshot::channel();
+        let mut line = serde_json::to_vec(event)?;
+        line.push(b'\n');
+        permit.send(AuditWrite { line, done });
+        result
+            .await
+            .context("audit writer stopped")?
+            .map_err(anyhow::Error::msg)
     }
 }
 
@@ -172,11 +194,19 @@ mod tests {
             access_kind: "e2ee_late_recovery".to_owned(),
         };
 
-        sink.record(&event).await.unwrap();
+        let (one, two) = tokio::join!(sink.record(&event), sink.record(&event));
+        one.unwrap();
+        two.unwrap();
+        assert!(
+            JsonlAuditSink::new(path.join("invalid"))
+                .record(&event)
+                .await
+                .is_err()
+        );
 
         let body = fs::read_to_string(&path).unwrap();
         let lines = body.lines().collect::<Vec<_>>();
-        assert_eq!(lines.len(), 1);
+        assert_eq!(lines.len(), 2);
         let parsed: AuditEvent = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(parsed, event);
         fs::remove_file(&path).expect("remove audit test file");

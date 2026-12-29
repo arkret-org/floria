@@ -174,7 +174,7 @@ impl HmsPushkin {
             gate: ConcurrencyGate::new(inflight_limit(app)?),
             transport: OemTransport::new(
                 vendor.metrics(),
-                build_reqwest_client(config, "floria")?,
+                build_reqwest_client(config)?,
                 max_connections(app)?,
             ),
             token_grant: ClientCredentialsGrant::new(app_id, app_secret, token_url),
@@ -225,6 +225,10 @@ impl HmsPushkin {
             )
             .await?;
 
+        self.token_grant
+            .cache
+            .check_authorization(&token, response.status, response.retry_after)
+            .await?;
         self.handle_response(response.status, response.retry_after, &response.body)
     }
 

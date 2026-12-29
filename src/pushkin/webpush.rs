@@ -246,7 +246,7 @@ impl WebpushPushkin {
         let gate = ConcurrencyGate::new(inflight_limit(app)?);
         let max_connections = max_connections(app)?.max(1);
         let connection_semaphore = Arc::new(Semaphore::new(max_connections));
-        let client = super::reqwest_support::build_reqwest_client(config, "floria")
+        let client = super::reqwest_support::build_reqwest_client(config)
             .context("failed to build webpush HTTP client")?;
 
         let vapid_private_key = app
@@ -283,10 +283,11 @@ impl WebpushPushkin {
                 vapid_private_key.display()
             )
         })?;
+        let key_bytes = zeroize::Zeroizing::new(key_bytes);
         let vapid_key =
             VapidKeyMaterial::from_pem(&key_bytes).context("invalid VAPID private key")?;
         let mut hasher = blake2::Blake2s256::new();
-        hasher.update(&key_bytes);
+        hasher.update(key_bytes.as_slice());
         let vapid_key_fingerprint = hex::encode(hasher.finalize());
         let vapid_key_fingerprint = vapid_key_fingerprint[..16].to_owned();
         let vapid_key_id = app

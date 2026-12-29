@@ -34,10 +34,11 @@ async fn notify_rate_limit_returns_conserved_outcome_with_retry_after() {
             Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
         )],
         {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_origin_service = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_origin_service: Some(1),
+                ..Default::default()
+            }
         },
     );
 
@@ -66,10 +67,11 @@ async fn notify_rate_limit_can_apply_per_app_id() {
             Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
         )],
         {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_app_id = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_app_id: Some(1),
+                ..Default::default()
+            }
         },
     );
 
@@ -95,10 +97,11 @@ async fn notify_rate_limit_can_apply_per_provider() {
             Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
         )],
         {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_provider = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_provider: Some(1),
+                ..Default::default()
+            }
         },
     );
 
@@ -124,10 +127,11 @@ async fn notify_rate_limit_can_apply_per_push_key_hash() {
             Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
         )],
         {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_push_key_hash = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_push_key_hash: Some(1),
+                ..Default::default()
+            }
         },
     );
 
@@ -153,10 +157,11 @@ async fn notify_rate_limit_can_apply_per_endpoint() {
             Arc::new(TestPushkin::new("com.example.app", TestBehavior::Accept)),
         )],
         {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_endpoint = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_endpoint: Some(1),
+                ..Default::default()
+            }
         },
     );
 
@@ -180,10 +185,11 @@ async fn dedup_replay_bypasses_rate_limit() {
     let calls = pushkin.calls.clone();
     let service =
         test_service_with_rate_limits(vec![("com.example.app", pushkin as Arc<dyn Pushkin>)], {
-            let mut config = NotifyRateLimitConfig::default();
-            config.window_seconds = 60;
-            config.per_origin_service = Some(1);
-            config
+            NotifyRateLimitConfig {
+                window_seconds: 60,
+                per_origin_service: Some(1),
+                ..Default::default()
+            }
         });
     let request_body = payload(vec![device("com.example.app", "cached")]);
 

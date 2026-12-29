@@ -48,7 +48,7 @@ enum OppoVendor {
 #[derive(Debug, Clone)]
 struct OppoAuth {
     app_key: String,
-    master_secret: String,
+    master_secret: zeroize::Zeroizing<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,12 +121,12 @@ impl OppoPushkin {
             gate: ConcurrencyGate::new(inflight_limit(app)?),
             transport: OemTransport::new(
                 &OPPO_METRICS,
-                build_reqwest_client(config, "floria")?,
+                build_reqwest_client(config)?,
                 max_connections(app)?,
             ),
             auth: OppoAuth {
                 app_key,
-                master_secret,
+                master_secret: master_secret.into(),
             },
             auth_endpoint: auth_url,
             send_endpoint,
@@ -147,22 +147,6 @@ impl OppoPushkin {
             OppoVendor::Oppo => "OPPO Push",
             OppoVendor::Oneplus => "OnePlus Push",
         }
-    }
-
-    async fn access_token(&self) -> Result<String, DispatchError> {
-        if let Some(token) = self.token_cache.valid_token().await {
-            return Ok(token);
-        }
-        let _refresh = self.token_cache.begin_refresh().await;
-        if let Some(token) = self.token_cache.valid_token().await {
-            return Ok(token);
-        }
-
-        self.fetch_access_token().await
-    }
-
-    async fn invalidate_token(&self) {
-        self.token_cache.invalidate().await;
     }
 
     async fn fetch_access_token(&self) -> Result<String, DispatchError> {
@@ -290,7 +274,10 @@ impl OppoPushkin {
         device: &GatewayRegistration,
         payload: AndroidNotificationPayload,
     ) -> Result<crate::pushkin::DispatchOutcome, DispatchError> {
-        let token = self.access_token().await?;
+        let token = self
+            .token_cache
+            .get_or_refresh(self.fetch_access_token())
+            .await?;
         let body = self.build_request_body(device, payload);
 
         let mut headers = HeaderMap::new();
@@ -317,7 +304,7 @@ impl OppoPushkin {
             || response.status == StatusCode::FORBIDDEN
             || looks_like_oppo_auth_issue(&response.body)
         {
-            self.invalidate_token().await;
+            self.token_cache.invalidate_if_matches(&token).await;
             return Err(DispatchError::temporary(
                 oppo_error_message(self.vendor_name(), &response.body, response.status),
                 response
@@ -528,7 +515,7 @@ mod tests {
             ),
             auth: OppoAuth {
                 app_key: "app-key".to_owned(),
-                master_secret: "master-secret".to_owned(),
+                master_secret: "master-secret".to_owned().into(),
             },
             auth_endpoint: OPPO_AUTH_URL.to_owned(),
             send_endpoint: format!("{OPPO_API_BASE_URL}/server/v1/message/notification/unicast"),

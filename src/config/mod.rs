@@ -45,7 +45,7 @@ pub use http::{
 use kdl::parse_kdl_to_json;
 pub use notify::{NotifyRateLimitConfig, NotifyRetryQueueConfig};
 pub use notify_auth::{
-    NotifyAuthConfig, NotifyNonceStoreConfig, NotifyServicePrincipalConfig,
+    NotifyAuthConfig, NotifyNonceStoreConfig, NotifyServicePrincipalConfig, ServiceEndpoint,
     is_plaintext_eligible_service_kind,
 };
 pub use observability::{
@@ -56,7 +56,7 @@ pub use registration_handoff::RegistrationHandoffConfig;
 pub use schema::config_json_schema;
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Default, Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub http: HttpConfig,
@@ -65,19 +65,6 @@ pub struct Config {
     pub metrics: MetricsConfig,
     pub proxy: Option<String>,
     pub apps: HashMap<String, AppConfig>,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            http: HttpConfig::default(),
-            audit: AuditConfig::default(),
-            log: LogConfig::default(),
-            metrics: MetricsConfig::default(),
-            proxy: None,
-            apps: HashMap::new(),
-        }
-    }
 }
 
 impl Config {
@@ -295,12 +282,39 @@ pub(crate) fn validate_bearer_token_hashes(scope: &str, hashes: &[String]) -> Re
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+impl std::fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for AppConfig {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        for field in [
+            "app_secret",
+            "master_secret",
+            "client_secret",
+            "private_key_pem",
+            "bearer_token",
+            "hmac_secret",
+            "app_key",
+        ] {
+            if let Some(Value::String(secret)) = self.extra.get_mut(field) {
+                secret.zeroize();
+            }
+        }
+    }
 }
 
 impl AppConfig {

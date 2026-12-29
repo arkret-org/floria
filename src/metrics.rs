@@ -12,10 +12,10 @@ use salvo::prelude::*;
 
 static NOTIFS_RECEIVED_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
     register_int_counter!(
-        "floria_notifications_received",
+        "floria_notify_requests_total",
         "Number of notification pokes received"
     )
-    .expect("register floria_notifications_received")
+    .expect("register floria_notify_requests_total")
 });
 
 static NOTIFY_REQUEST_CACHE_HITS_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
@@ -42,15 +42,6 @@ static NOTIFY_DELIVERY_OUTCOME_BY_PROVIDER_COUNTER: LazyLock<IntCounterVec> = La
         &["pushkin", "outcome"]
     )
     .expect("register floria_notify_delivery_outcome_by_provider_total")
-});
-
-static NOTIFY_DELIVERY_OUTCOME_BY_APP_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
-    register_int_counter_vec!(
-        "floria_notify_delivery_outcome_by_app_total",
-        "Per-app delivery outcome breakdown emitted by /notify",
-        &["app_id", "outcome"]
-    )
-    .expect("register floria_notify_delivery_outcome_by_app_total")
 });
 
 // Delivery outcome by provider and authorized route label.
@@ -135,21 +126,13 @@ static PUSHKIN_DISPATCH_HISTOGRAM: LazyLock<HistogramVec> = LazyLock::new(|| {
     .expect("register floria_pushkin_dispatch_seconds")
 });
 
-static NOTIFS_RECEIVED_DEVICE_PUSH_COUNTER: LazyLock<IntCounter> = LazyLock::new(|| {
-    register_int_counter!(
-        "floria_notifications_devices_received",
-        "Number of devices been asked to push"
-    )
-    .expect("register floria_notifications_devices_received")
-});
-
 static NOTIFS_BY_PUSHKIN: LazyLock<IntCounterVec> = LazyLock::new(|| {
     register_int_counter_vec!(
-        "floria_per_pushkin_type",
-        "Number of pushes sent via each type of pushkin",
+        "floria_notify_devices_selected_total",
+        "Devices routed to each configured pushkin before admission",
         &["pushkin"]
     )
-    .expect("register floria_per_pushkin_type")
+    .expect("register floria_notify_devices_selected_total")
 });
 
 static PUSHGATEWAY_HTTP_RESPONSES_COUNTER: LazyLock<IntCounterVec> = LazyLock::new(|| {
@@ -209,7 +192,6 @@ pub fn init() {
     LazyLock::force(&NOTIFY_REQUEST_CACHE_HITS_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_PROVIDER_COUNTER);
-    LazyLock::force(&NOTIFY_DELIVERY_OUTCOME_BY_APP_COUNTER);
     LazyLock::force(&NOTIFY_DELIVERY_BY_SCOPE_COUNTER);
     LazyLock::force(&NOTIFY_RATE_LIMIT_REJECT_COUNTER);
     LazyLock::force(&NOTIFY_DEDUP_LOOKUP_COUNTER);
@@ -219,7 +201,6 @@ pub fn init() {
     LazyLock::force(&NOTIFY_RETRY_REPLAYED_COUNTER);
     LazyLock::force(&NOTIFY_DEAD_LETTER_COUNTER);
     LazyLock::force(&PUSHKIN_DISPATCH_HISTOGRAM);
-    LazyLock::force(&NOTIFS_RECEIVED_DEVICE_PUSH_COUNTER);
     LazyLock::force(&NOTIFS_BY_PUSHKIN);
     LazyLock::force(&PUSHGATEWAY_HTTP_RESPONSES_COUNTER);
     LazyLock::force(&NOTIFY_HANDLE_HISTOGRAM);
@@ -280,15 +261,6 @@ pub fn notify_delivery_outcome_by_provider(pushkin: &str, outcome: &str, count: 
         .inc_by(count as u64);
 }
 
-pub fn notify_delivery_outcome_by_app(app_id: &str, outcome: &str, count: usize) {
-    if count == 0 || app_id.is_empty() {
-        return;
-    }
-    NOTIFY_DELIVERY_OUTCOME_BY_APP_COUNTER
-        .with_label_values(&[app_id, outcome])
-        .inc_by(count as u64);
-}
-
 pub fn notify_delivery_by_scope(provider: &str, scope_kind: &str) {
     NOTIFY_DELIVERY_BY_SCOPE_COUNTER
         .with_label_values(&[provider, scope_kind])
@@ -317,10 +289,11 @@ pub fn audit_rejected_devices(reason: Option<&str>, count: usize) {
     if count == 0 {
         return;
     }
-    let reason = reason
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("unspecified");
+    let reason = match reason {
+        Some("mention_redirect_not_targeted") => "mention_redirect_not_targeted",
+        None | Some("") => "unspecified",
+        _ => "other",
+    };
     AUDIT_REJECTED_DEVICE_COUNTER
         .with_label_values(&[reason])
         .inc_by(count as u64);
@@ -348,10 +321,6 @@ pub fn observe_pushkin_dispatch(pushkin: &str, outcome: &str, elapsed: Duration)
     PUSHKIN_DISPATCH_HISTOGRAM
         .with_label_values(&[pushkin, outcome])
         .observe(elapsed.as_secs_f64());
-}
-
-pub fn device_push_received() {
-    NOTIFS_RECEIVED_DEVICE_PUSH_COUNTER.inc();
 }
 
 pub fn pushkin_selected(pushkin: &str) {
@@ -414,6 +383,75 @@ async fn scrape_metrics(res: &mut Response) {
     }
 }
 
+pub(crate) fn rate_limit_backend_failure() {
+    static FAILURES: LazyLock<IntCounter> = LazyLock::new(|| {
+        register_int_counter!(
+            "floria_rate_limit_backend_failures_total",
+            "Redis limit checks that failed or returned malformed results"
+        )
+        .unwrap()
+    });
+    FAILURES.inc();
+}
+
+pub(crate) struct WorkerSlot(IntGauge);
+impl Drop for WorkerSlot {
+    fn drop(&mut self) {
+        self.0.dec();
+    }
+}
+
+pub(crate) fn worker_slot(role: &str, state: &str) -> WorkerSlot {
+    static WORKERS: LazyLock<IntGaugeVec> = LazyLock::new(|| {
+        register_int_gauge_vec!(
+            "floria_worker_slots",
+            "Configured and live worker slots",
+            &["role", "state"]
+        )
+        .unwrap()
+    });
+    let gauge = WORKERS.with_label_values(&[role, state]);
+    gauge.inc();
+    WorkerSlot(gauge)
+}
+pub(crate) fn worker_exit(role: &str) {
+    static EXITS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+        register_int_counter_vec!(
+            "floria_worker_exits_total",
+            "Unexpected worker exits",
+            &["role"]
+        )
+        .unwrap()
+    });
+    EXITS.with_label_values(&[role]).inc();
+}
+pub(crate) fn quarantine_usage(count: i64, bytes: i64, age: i64) {
+    static COUNT: LazyLock<IntGauge> = LazyLock::new(|| {
+        register_int_gauge!(
+            "floria_quarantined_jobs",
+            "Unreadable jobs for this gateway"
+        )
+        .unwrap()
+    });
+    static BYTES: LazyLock<IntGauge> = LazyLock::new(|| {
+        register_int_gauge!(
+            "floria_quarantined_payload_bytes",
+            "Stored quarantined payload bytes"
+        )
+        .unwrap()
+    });
+    static AGE: LazyLock<IntGauge> = LazyLock::new(|| {
+        register_int_gauge!(
+            "floria_quarantined_oldest_seconds",
+            "Age of oldest quarantine"
+        )
+        .unwrap()
+    });
+    COUNT.set(count);
+    BYTES.set(bytes);
+    AGE.set(age);
+}
+
 #[cfg(test)]
 mod tests {
     use salvo::test::{ResponseExt, TestClient};
@@ -427,7 +465,6 @@ mod tests {
         notify_request_cache_hit();
         notify_delivery_outcomes(1, 2, 3, 4);
         notify_delivery_outcome_by_provider("apns", "accepted", 1);
-        notify_delivery_outcome_by_app("com.example.app", "accepted", 1);
         circuit_breaker_deferred("apns");
         notify_rate_limit_reject("origin_service");
         notify_dedup_lookup("hit");
@@ -442,11 +479,10 @@ mod tests {
 
         assert_eq!(response.status_code.unwrap(), StatusCode::OK);
         let body = response.take_string().await.unwrap();
-        assert!(body.contains("floria_notifications_received"));
+        assert!(body.contains("floria_notify_requests_total"));
         assert!(body.contains("floria_notify_request_cache_hits"));
         assert!(body.contains("floria_notify_delivery_outcome_total"));
         assert!(body.contains("floria_notify_delivery_outcome_by_provider_total"));
-        assert!(body.contains("floria_notify_delivery_outcome_by_app_total"));
         assert!(body.contains("floria_circuit_breaker_deferrals_total"));
         assert!(body.contains("floria_notify_rate_limit_reject_total"));
         assert!(body.contains("floria_notify_dedup_lookup_total"));

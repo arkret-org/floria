@@ -5,11 +5,13 @@ gateway APIs. Mobile clients do not call floria directly.
 
 ## Discovery
 
-Use these unauthenticated discovery endpoints during rollout:
+Use the standard discovery endpoint during rollout. Local diagnostics require a bearer token configured in `http.internal_auth`.
 
 | Endpoint | Purpose |
 |----------|---------|
-| `GET /_floria/integration/describe` | Lists supported integration surfaces and readiness checks |
+| `GET /_floria/integration/describe` | Lists supported integration surfaces and readiness checks (internal) |
+| `GET /_floria/admin/hardening` | Reports process checks and external verification warnings (internal) |
+| `GET /_floria/admin/push/dead-letters?state=corrupt` | Lists quarantined job IDs, payload sizes and quarantine timestamps (internal) |
 | `GET /_arkret/describe` | Gateway profile and operational feature snapshot at the root meta position |
 | `GET /ready` | Lightweight process readiness |
 | `GET /readyz` | Strict readiness, including provider registry and reachable Redis-backed dependencies |

@@ -16,14 +16,14 @@
 //! Unavailable or saturated storage rejects new deliveries until safe admission resumes.
 
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use lru::LruCache;
 
 use crate::auth::redact_url_credentials;
-use crate::redis_support::{RedisConnection, RedisPool};
+use crate::redis_support::RedisPool;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NonceCheck {
@@ -120,7 +120,7 @@ impl NonceStore {
         Ok(Self {
             ttl: ttl.max(Duration::from_secs(61)),
             backend: NonceBackend::Redis(RedisNonceStore {
-                pool: RedisPool::from_client(client, target_label.clone())?,
+                pool: RedisPool::from_client(client, target_label.clone()),
                 target_label,
                 key_prefix: crate::config::trimmed_or(&key_prefix.into(), "floria").to_owned(),
             }),
@@ -134,38 +134,24 @@ impl NonceStore {
         }
     }
 
-    pub fn ready(&self) -> Result<(), String> {
+    pub async fn ready(&self) -> Result<(), String> {
         match &self.backend {
             NonceBackend::Memory(_) => Ok(()),
-            NonceBackend::Redis(backend) => backend.ready().map_err(|error| error.to_string()),
+            NonceBackend::Redis(backend) => backend
+                .pool
+                .ready()
+                .await
+                .map_err(|error| error.to_string()),
         }
     }
 
     /// Atomically claim `fingerprint`. Returns `Fresh` if no prior
     /// observation existed within the TTL, `Replayed` if a previous
     /// caller already claimed the slot.
-    pub fn observe(&self, fingerprint: &str) -> NonceCheck {
+    pub async fn observe_async(&self, fingerprint: &str) -> NonceCheck {
         match &self.backend {
             NonceBackend::Memory(backend) => backend.observe(self.ttl, fingerprint),
-            NonceBackend::Redis(backend) => backend.observe(self.ttl, fingerprint),
-        }
-    }
-
-    /// Async-safe [`Self::observe`]: the in-memory backend runs inline
-    /// (lock-bounded, non-blocking) while the Redis backend — which opens
-    /// a blocking connection and runs a blocking `SET NX EX` — is
-    /// offloaded to `spawn_blocking` so the /notify auth path never
-    /// stalls a tokio worker thread (FLO-02-002).
-    pub async fn observe_async(self: &Arc<Self>, fingerprint: &str) -> NonceCheck {
-        match &self.backend {
-            NonceBackend::Memory(backend) => backend.observe(self.ttl, fingerprint),
-            NonceBackend::Redis(_) => {
-                let this = Arc::clone(self);
-                let fingerprint = fingerprint.to_owned();
-                tokio::task::spawn_blocking(move || this.observe(&fingerprint))
-                    .await
-                    .unwrap_or(NonceCheck::BackendUnavailable)
-            }
+            NonceBackend::Redis(backend) => backend.observe(self.ttl, fingerprint).await,
         }
     }
 }
@@ -195,27 +181,18 @@ impl MemoryNonceStore {
 }
 
 impl RedisNonceStore {
-    fn ready(&self) -> Result<()> {
-        self.pool.ready()
-    }
-
-    fn observe(&self, ttl: Duration, fingerprint: &str) -> NonceCheck {
-        let mut connection = match self.connection() {
-            Ok(connection) => connection,
-            Err(error) => {
-                tracing::warn!(%error, backend = %self.target_label, "transport nonce store unavailable");
-                return NonceCheck::BackendUnavailable;
-            }
-        };
-        let key = self.key(fingerprint);
-        let ttl_secs = ttl.as_secs().max(1);
-        let result: redis::RedisResult<Option<String>> = redis::cmd("SET")
-            .arg(&key)
-            .arg("1")
-            .arg("NX")
-            .arg("EX")
-            .arg(ttl_secs)
-            .query(&mut connection);
+    async fn observe(&self, ttl: Duration, fingerprint: &str) -> NonceCheck {
+        let result = self
+            .pool
+            .query::<Option<String>>(
+                redis::cmd("SET")
+                    .arg(self.key(fingerprint))
+                    .arg("1")
+                    .arg("NX")
+                    .arg("EX")
+                    .arg(ttl.as_secs().max(1)),
+            )
+            .await;
         match result {
             Ok(Some(_)) => NonceCheck::Fresh,
             Ok(None) => NonceCheck::Replayed,
@@ -224,10 +201,6 @@ impl RedisNonceStore {
                 NonceCheck::BackendUnavailable
             }
         }
-    }
-
-    fn connection(&self) -> Result<RedisConnection> {
-        self.pool.connection()
     }
 
     fn key(&self, fingerprint: &str) -> String {
@@ -239,25 +212,25 @@ impl RedisNonceStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn rejects_replayed_fingerprint() {
+    #[tokio::test]
+    async fn rejects_replayed_fingerprint() {
         let store = NonceStore::memory(Duration::from_secs(60));
-        assert_eq!(store.observe("abc"), NonceCheck::Fresh);
-        assert_eq!(store.observe("abc"), NonceCheck::Replayed);
+        assert_eq!(store.observe_async("abc").await, NonceCheck::Fresh);
+        assert_eq!(store.observe_async("abc").await, NonceCheck::Replayed);
     }
 
-    #[test]
-    fn allows_distinct_fingerprints() {
+    #[tokio::test]
+    async fn allows_distinct_fingerprints() {
         let store = NonceStore::memory(Duration::from_secs(60));
-        assert_eq!(store.observe("first"), NonceCheck::Fresh);
-        assert_eq!(store.observe("second"), NonceCheck::Fresh);
+        assert_eq!(store.observe_async("first").await, NonceCheck::Fresh);
+        assert_eq!(store.observe_async("second").await, NonceCheck::Fresh);
     }
 
-    #[test]
-    fn zero_ttl_cannot_disable_replay_protection() {
+    #[tokio::test]
+    async fn zero_ttl_cannot_disable_replay_protection() {
         let store = NonceStore::memory(Duration::from_secs(0));
-        assert_eq!(store.observe("abc"), NonceCheck::Fresh);
-        assert_eq!(store.observe("abc"), NonceCheck::Replayed);
+        assert_eq!(store.observe_async("abc").await, NonceCheck::Fresh);
+        assert_eq!(store.observe_async("abc").await, NonceCheck::Replayed);
     }
 
     #[test]
@@ -271,5 +244,22 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("invalid notify_auth.nonce_store redis_url"));
+    }
+
+    #[tokio::test]
+    async fn redis_rejects_cross_instance_nonce_replay() {
+        let url = std::env::var("FLORIA_REDIS_TEST_URL").unwrap();
+        let prefix = uuid::Uuid::new_v4().to_string();
+        let open = || {
+            NonceStore::redis_with_policy(
+                Duration::from_secs(90),
+                &url,
+                &prefix,
+                RedisFailurePolicy::Strict,
+            )
+            .unwrap()
+        };
+        assert_eq!(open().observe_async("nonce").await, NonceCheck::Fresh);
+        assert_eq!(open().observe_async("nonce").await, NonceCheck::Replayed);
     }
 }

@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS floria_notify_jobs (
 CREATE INDEX IF NOT EXISTS floria_job_due ON floria_notify_jobs (gateway, due, id) WHERE terminal IS NULL;
 CREATE INDEX IF NOT EXISTS floria_job_dead ON floria_notify_jobs (gateway, due DESC, id DESC) WHERE terminal = 'dead';
 
+CREATE INDEX IF NOT EXISTS floria_job_corrupt ON floria_notify_jobs (gateway, due, id) WHERE terminal = 'corrupt';
+
 -- One reservation covers a live job through every claim and retry. Release
 -- only on the first transition out of the live set, including quarantine.
 CREATE OR REPLACE FUNCTION floria_release_notify_job() RETURNS trigger LANGUAGE plpgsql AS $$

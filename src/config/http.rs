@@ -168,7 +168,7 @@ impl HttpConfig {
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Deserialize)]
+#[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InternalAuthConfig {
     #[serde(default, deserialize_with = "string_or_vec")]
@@ -205,14 +205,5 @@ impl InternalAuthConfig {
             &self.bearer_token_hashes,
         )?;
         Ok(())
-    }
-}
-
-impl Default for InternalAuthConfig {
-    fn default() -> Self {
-        Self {
-            bearer_tokens: Vec::new(),
-            bearer_token_hashes: Vec::new(),
-        }
     }
 }

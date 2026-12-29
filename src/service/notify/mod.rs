@@ -446,7 +446,6 @@ pub(super) async fn notify(req: &mut Request, depot: &mut Depot, res: &mut Respo
             continue;
         }
         let provider = providers[0].name();
-        app_metrics::device_push_received();
         app_metrics::pushkin_selected(provider);
         let mut job = RetryEnvelope::new(
             &request_id,

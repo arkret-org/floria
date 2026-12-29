@@ -180,8 +180,10 @@ pub(super) fn test_service_with_auth(
 }
 
 pub(super) fn describe_test_service(pushkins: Vec<(&str, Arc<dyn Pushkin>)>) -> Service {
-    let mut notify_auth = NotifyAuthConfig::default();
-    notify_auth.gateway_service_did = Some("did:web:push.example.com".to_owned());
+    let notify_auth = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        ..Default::default()
+    };
     test_service_with_auth(pushkins, notify_auth)
 }
 
@@ -204,18 +206,22 @@ pub(super) fn restricted_notify_auth_config() -> NotifyAuthConfig {
 
 pub(super) fn production_notify_auth_config() -> NotifyAuthConfig {
     use crate::config::NotifyServicePrincipalConfig;
-    let mut config = NotifyAuthConfig::default();
-    config.gateway_service_did = Some("did:web:push.example.com".to_owned());
-    config.gateway_service_resolution = Some(test_gateway_service_resolution());
-    config.production_mode = true;
-    let mut principal = NotifyServicePrincipalConfig::default();
-    principal.signature_verification_method = Some("did:web:sync.example.com#push".to_owned());
-    principal.signature_public_key_hex = Some(hex::encode(
-        ed25519_dalek::SigningKey::from_bytes(&[1; 32])
-            .verifying_key()
-            .as_bytes(),
-    ));
-    principal.service_kind = Some("station".to_owned());
+    let mut config = NotifyAuthConfig {
+        gateway_service_did: Some("did:web:push.example.com".to_owned()),
+        gateway_service_resolution: Some(test_gateway_service_resolution()),
+        production_mode: true,
+        ..Default::default()
+    };
+    let principal = NotifyServicePrincipalConfig {
+        signature_verification_method: Some("did:web:sync.example.com#push".to_owned()),
+        signature_public_key_hex: Some(hex::encode(
+            ed25519_dalek::SigningKey::from_bytes(&[1; 32])
+                .verifying_key()
+                .as_bytes(),
+        )),
+        service_kind: Some("station".to_owned()),
+        ..Default::default()
+    };
     config
         .service_principals
         .insert("ak:did_core:web:sync.example.com".to_owned(), principal);

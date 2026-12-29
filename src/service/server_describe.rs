@@ -292,7 +292,7 @@ pub(super) fn describe_plaintext_visibility(auth: &NotifyAuthConfig) -> &'static
     if auth
         .service_principals
         .values()
-        .any(|principal| principal.allow_plaintext_metadata)
+        .any(crate::auth::allows_plaintext)
     {
         "service-gated"
     } else {
