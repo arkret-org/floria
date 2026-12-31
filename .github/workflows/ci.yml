@@ -165,7 +165,7 @@ jobs:
       - name: Install MSRV Rust toolchain
         # Must match `rust-version` in Cargo.toml so this job actually
         # verifies the declared floor.
-        uses: dtolnay/rust-toolchain@1.99
+        uses: dtolnay/rust-toolchain@1.100
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
