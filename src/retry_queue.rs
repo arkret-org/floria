@@ -155,6 +155,15 @@ impl RetryQueueConfig {
     }
 }
 
+// Keep the common delivery path allocation-free.
+#[allow(clippy::large_enum_variant)]
+enum ClaimOutcome {
+    Claimed(Claim),
+    Empty,
+    Quarantined,
+    LeaseLost,
+}
+
 #[derive(Clone)]
 struct Claim {
     deadline: tokio::time::Instant,
@@ -185,7 +194,19 @@ enum Backend {
 const CLAIM_LEASE: Duration = Duration::from_secs(120);
 const SETTLEMENT_MARGIN: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+#[derive(Default)]
+struct DispatchCounters {
+    idle_polls: std::sync::atomic::AtomicU64,
+    claims: std::sync::atomic::AtomicU64,
+    deferrals: std::sync::atomic::AtomicU64,
+    permit_wait_us: std::sync::atomic::AtomicU64,
+    maintenance: std::sync::atomic::AtomicU64,
+}
+
 pub struct RetryQueue {
+    #[cfg(test)]
+    counters: DispatchCounters,
     unavailable: std::sync::atomic::AtomicUsize,
     config: RetryQueueConfig,
     backend: Backend,
@@ -200,6 +221,8 @@ impl RetryQueue {
     ) -> Result<Self> {
         Ok(Self {
             config,
+            #[cfg(test)]
+            counters: Default::default(),
             unavailable: Default::default(),
             backend: Backend::Postgres(Store::new(&url, gateway, cipher).await?),
         })
@@ -208,6 +231,8 @@ impl RetryQueue {
     pub fn memory(config: RetryQueueConfig) -> Self {
         Self {
             config,
+            #[cfg(test)]
+            counters: Default::default(),
             unavailable: Default::default(),
             backend: Backend::Memory(Default::default()),
         }
@@ -329,7 +354,7 @@ impl RetryQueue {
         }
         self.run(async move |pg| pg.dead(limit as i64).await).await
     }
-    async fn claim(self: &Arc<Self>) -> Result<Option<Claim>> {
+    async fn claim(self: &Arc<Self>) -> Result<ClaimOutcome> {
         #[cfg(test)]
         if let Backend::Memory(m) = &self.backend {
             let mut m = m.lock().unwrap();
@@ -337,12 +362,14 @@ impl RetryQueue {
                 .jobs
                 .iter()
                 .position(|j| j.retry_at_unix_ms <= now_unix_ms())
-                .map(|i| Claim {
-                    deadline: tokio::time::Instant::now() + CLAIM_LEASE,
-                    permit: None,
-                    id: 0,
-                    lease: 0,
-                    job: m.jobs.remove(i),
+                .map_or(ClaimOutcome::Empty, |i| {
+                    ClaimOutcome::Claimed(Claim {
+                        deadline: tokio::time::Instant::now() + CLAIM_LEASE,
+                        permit: None,
+                        id: 0,
+                        lease: 0,
+                        job: m.jobs.remove(i),
+                    })
                 }));
         }
         self.run(Store::claim).await
@@ -495,6 +522,11 @@ async fn supervise<F: Future<Output = ()> + Send + 'static>(
 async fn maintain_queue(queue: Arc<RetryQueue>) {
     let capacity = queue.config.dead_letter_capacity as i64;
     loop {
+        #[cfg(test)]
+        queue
+            .counters
+            .maintenance
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let delay = match queue.run(async move |pg| pg.maintain(capacity).await).await {
             Ok(batch) => {
                 crate::metrics::set_retry_queue_usage(batch.usage.0, batch.usage.1);
@@ -525,18 +557,38 @@ async fn process_jobs(
             break;
         }
         let mut processed = 0;
-        for _ in 0..config.batch_item_count.max(1) {
+        let mut quarantined = 0;
+        let budget = config.batch_item_count.max(1);
+        for _ in 0..budget {
             if *shutdown.borrow() {
                 return;
             }
             let mut claim = match queue.claim().await {
-                Ok(Some(c)) => c,
-                Ok(None) => break,
+                Ok(ClaimOutcome::Claimed(c)) => c,
+                Ok(ClaimOutcome::Empty) => {
+                    #[cfg(test)]
+                    queue
+                        .counters
+                        .idle_polls
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    break;
+                }
+                Ok(ClaimOutcome::LeaseLost) => break,
+                Ok(ClaimOutcome::Quarantined) => {
+                    processed += 1;
+                    quarantined += 1;
+                    continue;
+                }
                 Err(error) => {
                     tracing::error!(%error,"notify claim failed");
                     break;
                 }
             };
+            #[cfg(test)]
+            queue
+                .counters
+                .claims
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // Claim one at a time so a slow provider cannot exhaust another device's lease.
             let mut observation = DeliveryObservation::default();
             let cutoff = claim.deadline - SETTLEMENT_MARGIN;
@@ -573,6 +625,13 @@ async fn process_jobs(
             {
                 Ok(true) => {
                     processed += 1;
+                    #[cfg(test)]
+                    if matches!(action, Action::Wait(_)) {
+                        queue
+                            .counters
+                            .deferrals
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                     record_settlement(action, &provider, &observation, delivered.as_ref());
                 }
                 Ok(false) => tracing::warn!(id, "expired notify claim"),
@@ -593,9 +652,17 @@ async fn process_jobs(
                 }
             }
         }
-        if processed < config.batch_item_count.max(1) {
-            tokio::select! {_=tokio::time::sleep(config.poll_interval)=>{},_=shutdown.changed()=>break}
-        }
+        let pause = if processed < budget {
+            config.poll_interval
+        } else if quarantined > 0 {
+            // Leave a bounded recovery window for bad key/configuration incidents.
+            tracing::warn!(quarantined, budget, "notify quarantine batch throttled");
+            Duration::from_millis(50)
+        } else {
+            tokio::task::yield_now().await;
+            continue;
+        };
+        tokio::select! {_=tokio::time::sleep(pause)=>{},_=shutdown.changed()=>break}
     }
 }
 
@@ -677,9 +744,16 @@ async fn deliver(
             ));
             // A slow provider must leave other registrations schedulable.
             // Deferral consumes neither a provider permit nor an attempt.
-            let Ok(permit) =
-                tokio::time::timeout(Duration::from_millis(250), slot.acquire_owned()).await
-            else {
+            #[cfg(test)]
+            let waiting = Instant::now();
+            let permit =
+                tokio::time::timeout(Duration::from_millis(250), slot.acquire_owned()).await;
+            #[cfg(test)]
+            queue.counters.permit_wait_us.fetch_add(
+                waiting.elapsed().as_micros() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            let Ok(permit) = permit else {
                 return Ok(Action::Wait(Duration::from_secs(1)));
             };
             observation.registration_slot = Some(permit?);

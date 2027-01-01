@@ -8,6 +8,13 @@ use arkret_push::{PushNotificationEnvelope, PushRegistrationHandoffRequestBody};
 use super::*;
 use crate::registrations::GatewayRegistration;
 
+async fn claim_job(queue: &Arc<RetryQueue>) -> Claim {
+    let ClaimOutcome::Claimed(claim) = queue.claim().await.unwrap() else {
+        panic!("expected a ready job");
+    };
+    claim
+}
+
 struct CountingPushkin {
     calls: Arc<AtomicUsize>,
 }
@@ -629,7 +636,7 @@ async fn postgres_concurrent_admission_and_stable_overload_receipts() {
             .unwrap(),
         (1, bytes as i64)
     );
-    let claim = a.claim().await.unwrap().unwrap();
+    let claim = claim_job(&a).await;
     assert!(a.settle(claim, Action::Delivered).await.unwrap());
     assert!(matches!(a.decide(loser,plan()).await.unwrap(),Decision::Replay(r) if r==denied));
     assert!(matches!(
@@ -656,7 +663,7 @@ async fn postgres_concurrent_admission_and_stable_overload_receipts() {
             .unwrap(),
         (1, bytes as i64)
     );
-    let claim = b.claim().await.unwrap().unwrap();
+    let claim = claim_job(&b).await;
     assert!(b.settle(claim, Action::Delivered).await.unwrap());
     assert_eq!(
         a.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
@@ -722,7 +729,7 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
             .unwrap(),
         (0, 0)
     );
-    assert!(b.claim().await.unwrap().is_none());
+    assert!(matches!(b.claim().await.unwrap(), ClaimOutcome::Empty));
     let plan = || Some((response.clone(), vec![job.clone(), second.clone()]));
     let (x, y) = tokio::join!(a.decide(&s, plan()), b.decide(&s, plan()));
     match (x.unwrap(), y.unwrap()) {
@@ -790,12 +797,12 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
         a.decide(&s, None).await.unwrap(),
         Decision::Replay(_)
     ));
-    let first = a.claim().await.unwrap().unwrap();
-    let mut stale = a.claim().await.unwrap().unwrap();
+    let first = claim_job(&a).await;
+    let mut stale = claim_job(&a).await;
     stale.job.attempts = 3;
     stale.job.last_error = "provider result unknown".into();
     a.checkpoint(&stale).await.unwrap();
-    assert!(b.claim().await.unwrap().is_none());
+    assert!(matches!(b.claim().await.unwrap(), ClaimOutcome::Empty));
     assert!(a.settle(first, Action::Delivered).await.unwrap());
     let usage = a
         .run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
@@ -809,7 +816,7 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     c.run(async |pg| pg.expire_for_test(false).await)
         .await
         .unwrap();
-    let recovered = c.claim().await.unwrap().unwrap();
+    let recovered = claim_job(&c).await;
     assert_eq!(stale.id, recovered.id);
     assert_eq!(recovered.job.attempts, 3);
     assert_eq!(recovered.job.last_error, "provider result unknown");
@@ -832,7 +839,7 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
             .unwrap(),
         usage
     );
-    let last = c.claim().await.unwrap().unwrap();
+    let last = claim_job(&c).await;
     assert!(c.settle(last, Action::Dead).await.unwrap());
     assert_eq!(c.dead_letter_snapshot_async(2).await.unwrap().len(), 1);
     assert_eq!(
@@ -849,8 +856,13 @@ async fn postgres_atomic_takeover_replay_and_lease_recovery() {
     c.run(async |pg| pg.expire_for_test(true).await)
         .await
         .unwrap();
-    assert!(c.claim().await.unwrap().is_none());
-    assert!(c.claim().await.unwrap().is_none());
+    for _ in 0..2 {
+        assert!(matches!(
+            c.claim().await.unwrap(),
+            ClaimOutcome::Quarantined
+        ));
+    }
+    assert!(matches!(c.claim().await.unwrap(), ClaimOutcome::Empty));
     assert_eq!(
         c.run(async |pg| pg.maintain(1024).await.map(|batch| batch.usage))
             .await

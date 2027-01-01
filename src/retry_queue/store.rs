@@ -233,25 +233,26 @@ impl Store {
         }).await
     }
 
-    pub(super) async fn claim(&self) -> Result<Option<Claim>> {
+    pub(super) async fn claim(&self) -> Result<ClaimOutcome> {
         self.pool.acquire().await?.with_client(async |client| {
             // Start before the round trip so transit time only shortens our local budget.
             let deadline=tokio::time::Instant::now()+CLAIM_LEASE;
             let Some(row)=client.query_opt("UPDATE floria_notify_jobs SET lease=lease+1, due=clock_timestamp()+$2::float8*interval '1 second'
                 WHERE id=(SELECT id FROM floria_notify_jobs WHERE gateway=$1 AND terminal IS NULL AND due<=now()
                     ORDER BY due,id FOR UPDATE SKIP LOCKED LIMIT 1)
-                RETURNING id,lease,payload",&[&self.gateway,&CLAIM_LEASE.as_secs_f64()]).await? else {return Ok(None)};
+                RETURNING id,lease,payload",&[&self.gateway,&CLAIM_LEASE.as_secs_f64()]).await? else {return Ok(ClaimOutcome::Empty)};
             let id:i64=row.get(0);
             let lease:i64=row.get(1);
             match self.decode(row.get(2)) {
-                Ok(job)=>Ok(Some(Claim{id,lease,job,permit:None,deadline})),
+                Ok(job)=>Ok(ClaimOutcome::Claimed(Claim{id,lease,job,permit:None,deadline})),
                 Err(_) => {
                     if self.quarantine(client,id,lease).await? {
                         tracing::error!(id,"quarantined unreadable notify job");
+                        Ok(ClaimOutcome::Quarantined)
                     } else {
                         tracing::warn!(id,"expired quarantine claim");
+                        Ok(ClaimOutcome::LeaseLost)
                     }
-                    Ok(None)
                 }
             }
         }).await
